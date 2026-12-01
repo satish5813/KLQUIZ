@@ -350,6 +350,34 @@ router.post('/tests/:id/status', (req, res) => {
   res.json({ ok: true });
 });
 
+// Spot allow: on the exam day, add a walk-in candidate's application number to the allowed list without editing
+// the whole exam. Only for exams that use an allowed list (an empty list already lets every number in).
+const APP_NO_RE = /^[A-Z0-9/-]{3,30}$/;
+router.post('/tests/:id/allow', (req, res) => {
+  const t = loadTest(req.params.id);
+  if (!['application', 'hallticket'].includes(t.registration_mode)) fail(400, 'This exam does not register by application number');
+  const nums = [...new Set(String(req.body.numbers || '').split(/[\r\n,;\s]+/).map((x) => x.trim().toUpperCase()).filter(Boolean))];
+  if (!nums.length) fail(400, 'Enter an application number');
+  if (nums.length > 500) fail(400, 'At most 500 numbers at a time');
+  const bad = nums.find((n) => !APP_NO_RE.test(n));
+  if (bad) fail(400, `"${bad.slice(0, 40)}" is not a valid application number`);
+  const list = t.app_allowlist ? t.app_allowlist.split('\n') : [];
+  if (!list.length) fail(409, 'The allowed list for this exam is empty, so every application number can already register. Nothing to add.');
+  const have = new Set(list);
+  const added = nums.filter((n) => !have.has(n));
+  if (added.length) run('UPDATE tests SET app_allowlist = ? WHERE id = ?', [...list, ...added].join('\n'), t.id);
+  res.json({ added, already: nums.filter((n) => have.has(n)), count: list.length + added.length });
+});
+router.delete('/tests/:id/allow/:no', (req, res) => {
+  const t = loadTest(req.params.id);
+  const no = String(req.params.no).trim().toUpperCase();
+  const list = t.app_allowlist ? t.app_allowlist.split('\n') : [];
+  if (!list.includes(no)) fail(404, `${no} is not on the allowed list`);
+  if (list.length === 1) fail(409, 'This is the last number on the list; removing it would let every application number in. Edit the exam instead.');
+  run('UPDATE tests SET app_allowlist = ? WHERE id = ?', list.filter((x) => x !== no).join('\n'), t.id);
+  res.json({ ok: true, count: list.length - 1 });
+});
+
 router.post('/tests/:id/passkey', async (req, res) => {
   const t = loadTest(req.params.id);
   let key = req.body.passkey ? String(req.body.passkey).trim() : generatePasskey(8);

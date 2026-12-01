@@ -821,6 +821,55 @@
 
   // ----- students -----
   const faceBadge = (st) => (st && st !== 'pending' ? el(`span.badge.${st === 'passed' ? 'approved' : st === 'review' ? 'pending' : 'red'}`, { text: `FACE ${st.toUpperCase()}` }) : el('span.badge', { text: 'FACE NOT CHECKED' }));
+  // Spot allow: let a walk-in candidate (application number not on the uploaded list) write the exam.
+  function spotAllowCard(t) {
+    const list = () => (t.app_allowlist ? t.app_allowlist.split('\n') : []);
+    const info = el('span.small.muted');
+    const showInfo = () => { info.textContent = list().length ? `${list().length} application numbers allowed` : 'No list: every application number can register'; };
+    showInfo();
+    const nums = el('input', { type: 'text', maxlength: 2000, placeholder: 'e.g. 270121999  (several: separate with commas)', autocapitalize: 'characters', spellcheck: 'false' });
+    const result = el('div.small.mt');
+    const check = el('input', { type: 'text', maxlength: 30, placeholder: 'Application number', autocapitalize: 'characters', spellcheck: 'false' });
+    const checkOut = el('span.small');
+    const addBtn = el('button.btn', { type: 'submit', text: 'Allow for this exam' });
+    const form = el('form', { onsubmit: (e) => {
+      e.preventDefault();
+      withBusy(addBtn, async () => {
+        try {
+          const r = await api(`/api/admin/tests/${t.id}/allow`, { method: 'POST', body: { numbers: nums.value } });
+          t.app_allowlist = [...list(), ...r.added].join('\n');
+          showInfo(); doCheck();
+          result.textContent = [r.added.length ? `✔ Allowed: ${r.added.join(', ')}` : '', r.already.length ? `Already on the list: ${r.already.join(', ')}` : ''].filter(Boolean).join(' · ');
+          result.className = 'small mt alert success';
+          toast(r.added.length ? `${r.added.length} application number(s) allowed. The candidate can register now.` : 'Already on the list', 'success');
+          nums.value = ''; nums.focus();
+        } catch (ex) { result.textContent = ex.message; result.className = 'small mt alert error'; }
+      });
+    } }, [el('div.row', [el('div.grow', nums), addBtn])]);
+    const doCheck = () => {
+      const n = check.value.trim().toUpperCase();
+      if (!n) { checkOut.textContent = ''; return; }
+      const ok = !list().length || list().includes(n);
+      checkOut.textContent = ok ? `✔ ${n} can register` : `✘ ${n} is not on the list`;
+      checkOut.style.color = ok ? 'var(--ok, #15803d)' : 'var(--danger, #b91c1c)';
+    };
+    check.addEventListener('input', doCheck);
+    const removeBtn = el('button.btn.secondary.sm', { type: 'button', text: 'Remove from list', onclick: handle(async () => {
+      const n = check.value.trim().toUpperCase();
+      if (!n || !list().includes(n)) { toast('Type an application number that is on the list', 'error'); return; }
+      if (!(await confirmBox('Remove application number', `Remove ${n} from the allowed list? They will not be able to register (anyone already registered is not affected).`, 'Remove', 'danger'))) return;
+      await api(`/api/admin/tests/${t.id}/allow/${encodeURIComponent(n)}`, { method: 'DELETE' });
+      t.app_allowlist = list().filter((x) => x !== n).join('\n');
+      showInfo(); doCheck(); toast(`${n} removed`, 'success');
+    }) });
+    return el('div.card', [
+      el('div.card-title', [el('h3', { text: 'Spot allow — walk-in candidate' }), info]),
+      el('p.small.muted', { text: 'A candidate whose application number is not on the list came to the centre with a hall ticket? Verify the hall ticket, enter the application number here and click Allow. They can then register on the student page with their own details and the pass key. Works only when this exam has an allowed list.' }),
+      form, result,
+      el('div.row.mt', [el('span.small', { text: 'Check a number:' }), el('div', check), checkOut, removeBtn]),
+    ]);
+  }
+
   async function tabStudents(t, body) {
     const rows = await api(`/api/admin/tests/${t.id}/students`);
     const filter = el('input', { type: 'search', placeholder: 'Search by application no., hall ticket no., name, email or mobile…' });
@@ -858,6 +907,7 @@
     };
     filter.addEventListener('input', render);
     render();
+    if (['application', 'hallticket'].includes(t.registration_mode)) body.append(spotAllowCard(t));
     body.append(el('div.card', [
       el('div.card-title', [el('h3', { text: `Registered students (${rows.length})` }), el('div.row', [
         el('button.btn.secondary.sm', { type: 'button', text: '⟳ Refresh', onclick: route }),
