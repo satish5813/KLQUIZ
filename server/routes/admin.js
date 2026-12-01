@@ -368,6 +368,24 @@ router.post('/tests/:id/allow', (req, res) => {
   if (added.length) run('UPDATE tests SET app_allowlist = ? WHERE id = ?', [...list, ...added].join('\n'), t.id);
   res.json({ added, already: nums.filter((n) => have.has(n)), count: list.length + added.length });
 });
+// Walk-in candidate with no application number: issue new ones (SP-<test id>-0001, -0002, ...) and allow them.
+router.post('/tests/:id/allow/generate', (req, res) => {
+  const t = loadTest(req.params.id);
+  if (!['application', 'hallticket'].includes(t.registration_mode)) fail(400, 'This exam does not register by application number');
+  const count = v.int(req.body.count ?? 1, 'How many', { min: 1, max: 200 });
+  const prefix = `SP-${t.id}-`;
+  const list = t.app_allowlist ? t.app_allowlist.split('\n') : [];
+  const used = new Set([...list, ...all('SELECT application_no FROM students WHERE test_id = ? AND application_no IS NOT NULL', t.id).map((r) => r.application_no),
+    ...all("SELECT substr(email, 5) AS n FROM students WHERE test_id = ? AND email LIKE 'app:%'", t.id).map((r) => r.n)]);
+  let seq = Math.max(0, ...[...used].filter((n) => n.startsWith(prefix)).map((n) => Number(n.slice(prefix.length)) || 0));
+  const numbers = [];
+  while (numbers.length < count) {
+    const n = `${prefix}${String(++seq).padStart(4, '0')}`;
+    if (!used.has(n)) numbers.push(n);
+  }
+  if (list.length) run('UPDATE tests SET app_allowlist = ? WHERE id = ?', [...list, ...numbers].join('\n'), t.id);
+  res.json({ numbers, count: list.length ? list.length + numbers.length : 0 });
+});
 router.delete('/tests/:id/allow/:no', (req, res) => {
   const t = loadTest(req.params.id);
   const no = String(req.params.no).trim().toUpperCase();

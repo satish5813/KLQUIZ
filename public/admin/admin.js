@@ -854,6 +854,20 @@
       checkOut.style.color = ok ? 'var(--ok, #15803d)' : 'var(--danger, #b91c1c)';
     };
     check.addEventListener('input', doCheck);
+    // No application number at all: issue a new one (SP-<test>-0001 ...) and allow it.
+    const genCount = el('input', { type: 'number', value: 1, min: 1, max: 200, style: 'width:5.5em' });
+    const genOut = el('div.small.mt');
+    const genBtn = el('button.btn.secondary', { type: 'button', text: 'Generate new application number', onclick: () => withBusy(genBtn, async () => {
+      try {
+        const r = await api(`/api/admin/tests/${t.id}/allow/generate`, { method: 'POST', body: { count: Number(genCount.value) || 1 } });
+        if (list().length) t.app_allowlist = [...list(), ...r.numbers].join('\n');
+        showInfo(); doCheck();
+        clear(genOut).append(el('div.alert.success', [
+          el('div', { text: `New application number${r.numbers.length > 1 ? 's' : ''} (write on the hall ticket and give to the candidate):` }),
+          el('div', { style: 'font-size:1.25em;font-weight:700;letter-spacing:.04em;margin-top:.25em', text: r.numbers.join(', ') }),
+        ]));
+      } catch (ex) { clear(genOut).append(el('div.alert.error', { text: ex.message })); }
+    }) });
     const removeBtn = el('button.btn.secondary.sm', { type: 'button', text: 'Remove from list', onclick: handle(async () => {
       const n = check.value.trim().toUpperCase();
       if (!n || !list().includes(n)) { toast('Type an application number that is on the list', 'error'); return; }
@@ -864,8 +878,9 @@
     }) });
     return el('div.card', [
       el('div.card-title', [el('h3', { text: 'Spot allow — walk-in candidate' }), info]),
-      el('p.small.muted', { text: 'A candidate whose application number is not on the list came to the centre with a hall ticket? Verify the hall ticket, enter the application number here and click Allow. They can then register on the student page with their own details and the pass key. Works only when this exam has an allowed list.' }),
+      el('p.small.muted', { text: 'A candidate whose application number is not on the list came to the centre with a hall ticket? Verify the hall ticket, enter the application number here and click Allow. They can then register on the student page with their own details and the pass key. No application number at all? Click Generate to issue a new one. There is no limit on how many you allow.' }),
       form, result,
+      el('div.row.mt', [el('span.small', { text: 'No application number?' }), genCount, genBtn]), genOut,
       el('div.row.mt', [el('span.small', { text: 'Check a number:' }), el('div', check), checkOut, removeBtn]),
     ]);
   }
