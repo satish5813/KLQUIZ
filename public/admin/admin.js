@@ -823,11 +823,11 @@
   const faceBadge = (st) => (st && st !== 'pending' ? el(`span.badge.${st === 'passed' ? 'approved' : st === 'review' ? 'pending' : 'red'}`, { text: `FACE ${st.toUpperCase()}` }) : el('span.badge', { text: 'FACE NOT CHECKED' }));
   async function tabStudents(t, body) {
     const rows = await api(`/api/admin/tests/${t.id}/students`);
-    const filter = el('input', { type: 'search', placeholder: 'Filter by name, email or mobile…' });
+    const filter = el('input', { type: 'search', placeholder: 'Search by application no., hall ticket no., name, email or mobile…' });
     const tbody = el('tbody');
     const render = () => {
-      const q = filter.value.toLowerCase();
-      clear(tbody).append(...rows.filter((s) => !q || `${s.full_name} ${s.email} ${s.mobile}`.toLowerCase().includes(q)).map((s) => el('tr', [
+      const q = filter.value.trim().toLowerCase();
+      clear(tbody).append(...rows.filter((s) => !q || `${s.full_name} ${s.email} ${s.mobile} ${s.application_no || ''} ${s.hall_ticket_no || ''}`.toLowerCase().includes(q)).map((s) => el('tr', [
         el('td', { text: s.id }),
         el('td', [el('b', { text: s.full_name }), el('div.small.muted', { text: s.address })]),
         el('td', s.crm_id ? [el('div', { text: `${s.application_no} · ${s.taxonomy || ''}` }), el('div.small', { text: `${s.email} · 📱 ${s.mobile}` }), el('div.small.row', [
