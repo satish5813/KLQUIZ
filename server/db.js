@@ -151,8 +151,8 @@ if (!tCols.includes('mix_easy')) {
 }
 
 // Registration form per test: 'full' (name, address, email, mobiles), 'contact' (name, email, mobile),
-// 'application' (name and application number) or
-// 'name_only' (trial/practice sessions).
+// 'application' (name and application number), 'hallticket' (name, email, mobile, application and hall ticket
+// numbers) or 'name_only' (trial/practice sessions).
 if (!db.prepare('PRAGMA table_info(tests)').all().some((c) => c.name === 'registration_mode')) {
   db.exec("ALTER TABLE tests ADD COLUMN registration_mode TEXT NOT NULL DEFAULT 'full'");
 }
@@ -236,11 +236,12 @@ for (const [col, def] of [
   ['payment_at', 'TEXT'], ['app_submitted_at', 'TEXT'], ['photo_file', 'TEXT'], ['link_token', 'TEXT'],
   ['revoked', 'INTEGER NOT NULL DEFAULT 0'], ['face_status', "TEXT NOT NULL DEFAULT 'pending'"], ['face_tries', 'INTEGER NOT NULL DEFAULT 0'],
   ['face_checked_at', 'TEXT'], ['face_file', 'TEXT'], ['otp_hash', 'TEXT'], ['otp_expires', 'TEXT'], ['otp_tries', 'INTEGER NOT NULL DEFAULT 0'],
-  ['otp_sent_at', 'TEXT'], ['otp_lock_until', 'TEXT'], ['crm_updated_at', 'TEXT'],
+  ['otp_sent_at', 'TEXT'], ['otp_lock_until', 'TEXT'], ['crm_updated_at', 'TEXT'], ['hall_ticket_no', 'TEXT'],
 ]) if (!sCols.includes(col)) db.exec(`ALTER TABLE students ADD COLUMN ${col} ${def}`);
 db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_students_crm ON students(crm_id) WHERE crm_id IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_students_link ON students(link_token) WHERE link_token IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_students_mobile ON students(test_id, mobile);`);
+CREATE INDEX IF NOT EXISTS idx_students_mobile ON students(test_id, mobile);
+CREATE INDEX IF NOT EXISTS idx_students_appno ON students(test_id, application_no);`);
 
 // Webhook outbox: events waiting to be delivered to the CRM (retried with back-off for 24 hours).
 db.exec(`CREATE TABLE IF NOT EXISTS crm_outbox (

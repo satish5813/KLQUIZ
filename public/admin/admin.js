@@ -333,8 +333,9 @@
       mix_medium: el('input', { type: 'number', value: t.mix_medium, min: 0, max: 100, disabled: t.locked }),
       mix_hard: el('input', { type: 'number', value: t.mix_hard, min: 0, max: 100, disabled: t.locked }),
       registration_mode: el('select', [
-        el('option', { value: 'full', text: 'Full details (name, address, email, mobiles)', selected: !['name_only', 'contact', 'application'].includes(t.registration_mode) }),
+        el('option', { value: 'full', text: 'Full details (name, address, email, mobiles)', selected: !['name_only', 'contact', 'application', 'hallticket', 'crm'].includes(t.registration_mode) }),
         el('option', { value: 'contact', text: 'Name, email and mobile', selected: t.registration_mode === 'contact' }),
+        el('option', { value: 'hallticket', text: 'Name, email, mobile, application no. and hall ticket no. (KLEEE)', selected: t.registration_mode === 'hallticket' }),
         el('option', { value: 'application', text: 'Name and application number', selected: t.registration_mode === 'application' }),
         el('option', { value: 'name_only', text: 'Name only (trial / practice session)', selected: t.registration_mode === 'name_only' }),
         el('option', { value: 'crm', text: 'Edmission CRM applicants only (login code + face check)', selected: t.registration_mode === 'crm' }),
@@ -375,7 +376,7 @@
       el('p.small.muted', { text: 'Paste the application numbers from the Excel list, one per line (whole rows are fine; only the first column is used). When the list is not empty, any other number is refused at registration.' }),
       f.app_allowlist,
     ]);
-    const showAllow = () => allowCard.classList.toggle('hidden', f.registration_mode.value !== 'application');
+    const showAllow = () => allowCard.classList.toggle('hidden', !['application', 'hallticket'].includes(f.registration_mode.value));
     f.registration_mode.addEventListener('change', showAllow);
     showAllow();
     const showCrm = () => crmCard.classList.toggle('hidden', f.registration_mode.value !== 'crm');
@@ -833,7 +834,8 @@
           s.revoked ? el('span.badge.red', { text: 'REVOKED' }) : null, faceBadge(s.face_status),
           s.has_photo ? el('a', { href: `/api/admin/students/${s.id}/photo`, target: '_blank', rel: 'noopener', text: 'application photo' }) : null,
           s.has_face_photo ? el('a', { href: `/api/admin/students/${s.id}/photo?live=1`, target: '_blank', rel: 'noopener', text: 'live photo' }) : null,
-        ])] : appNo(s.email) ? el('div', { text: `Application No ${appNo(s.email)}` }) : isNameOnly(s.email) ? el('span.muted', { text: 'name only (trial)' }) : [el('div', { text: s.email }), el('div.small', { text: `📱 ${s.mobile} · Parent ${s.parent_mobile}` })]),
+        ])] : s.hall_ticket_no ? [el('div', { text: `App No ${s.application_no} · Hall Ticket ${s.hall_ticket_no}` }), el('div.small', { text: `${s.email} · 📱 ${s.mobile}` })]
+          : appNo(s.email) ? el('div', { text: `Application No ${appNo(s.email)}` }) : isNameOnly(s.email) ? el('span.muted', { text: 'name only (trial)' }) : [el('div', { text: s.email }), el('div.small', { text: `📱 ${s.mobile} · Parent ${s.parent_mobile}` })]),
         el('td', s.attempt_status ? badge(s.attempt_status) : el('span.badge', { text: 'NOT STARTED' })),
         el('td', { text: s.score ?? '—' }),
         el('td', { text: s.violations ?? '—' }),

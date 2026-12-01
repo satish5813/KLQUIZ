@@ -255,7 +255,7 @@ router.put('/tests/:id', (req, res) => {
     mix_medium: v.int(b.mix_medium, 'Medium %', { min: 0, max: 100 }),
     mix_hard: v.int(b.mix_hard, 'Hard %', { min: 0, max: 100 }),
     selection_mode: b.selection_mode === 'fixed' ? 'fixed' : 'random',
-    registration_mode: ['name_only', 'contact', 'application', 'crm'].includes(b.registration_mode) ? b.registration_mode : 'full',
+    registration_mode: ['name_only', 'contact', 'application', 'hallticket', 'crm'].includes(b.registration_mode) ? b.registration_mode : 'full',
     proctor_mode: ['ai', 'browser'].includes(b.proctor_mode) ? b.proctor_mode : 'offline',
     proctor_lab: b.proctor_lab ? 1 : 0,
     shuffle_questions: b.shuffle_questions ? 1 : 0,
@@ -576,7 +576,7 @@ router.get('/tests/:id/students', (req, res) => {
   const t = loadTest(req.params.id);
   finalizeExpired(t.id);
   res.json(all(`SELECT s.id, s.full_name, s.address, s.email, s.mobile, s.parent_mobile, s.created_at, s.reg_ip,
-      s.crm_id, s.application_no, s.taxonomy, s.payment_at, s.revoked, s.face_status, s.face_tries, s.photo_file IS NOT NULL AS has_photo, s.face_file IS NOT NULL AS has_face_photo,
+      s.crm_id, s.application_no, s.hall_ticket_no, s.taxonomy, s.payment_at, s.revoked, s.face_status, s.face_tries, s.photo_file IS NOT NULL AS has_photo, s.face_file IS NOT NULL AS has_face_photo,
       a.id AS attempt_id, a.status AS attempt_status, a.started_at, a.submitted_at, a.score, a.violations
     FROM students s LEFT JOIN attempts a ON a.student_id = s.id WHERE s.test_id = ? ORDER BY s.id DESC`, t.id));
 });
@@ -815,6 +815,7 @@ router.get('/attempts/:id', (req, res) => {
 // Name-only (trial) registrations store a placeholder email (exports show it blank); application-number
 // registrations store 'app:<number>'.
 const shownEmail = (e) => (String(e).startsWith('name-only:') ? '' : String(e).startsWith('app:') ? `Application No ${String(e).slice(4)}` : e);
+const appNoOf = (e) => (String(e).startsWith('app:') ? String(e).slice(4) : '');
 
 // CSV exports (Excel-friendly, with formula-injection protection).
 const csvCell = (val) => {
@@ -834,12 +835,12 @@ router.get('/tests/:id/results.csv', (req, res) => {
   const secs = sectionsWithPaper(t.id);
   const rows = rankings(t.id).map((r) => {
     const ss = JSON.parse(r.section_scores || '[]');
-    return [r.rank, r.full_name, shownEmail(r.email), r.mobile, r.parent_mobile, r.address, r.score, r.correct, r.wrong, r.unanswered,
+    return [r.rank, r.full_name, r.application_no || appNoOf(r.email), r.hall_ticket_no || '', shownEmail(r.email), r.mobile, r.parent_mobile, r.address, r.score, r.correct, r.wrong, r.unanswered,
       ...secs.map((s) => ss.find((x) => x.section_id === s.id)?.score ?? ''),
       Math.round(r.time_taken_sec / 60), r.violations, r.submit_reason, r.submitted_at];
   });
   sendCsv(res, `${t.exam_code}_${t.name}_results.csv`,
-    ['Rank', 'Name', 'Email', 'Mobile', 'Parent Mobile', 'Address', 'Score', 'Correct', 'Wrong', 'Unanswered', ...secs.map((s) => s.name), 'Time (min)', 'Violations', 'Submitted By', 'Submitted At'],
+    ['Rank', 'Name', 'Application No', 'Hall Ticket No', 'Email', 'Mobile', 'Parent Mobile', 'Address', 'Score', 'Correct', 'Wrong', 'Unanswered', ...secs.map((s) => s.name), 'Time (min)', 'Violations', 'Submitted By', 'Submitted At'],
     rows);
 });
 
@@ -859,8 +860,8 @@ router.get('/tests/:id/proctoring.csv', (req, res) => {
 router.get('/tests/:id/students.csv', (req, res) => {
   const t = loadTest(req.params.id);
   const rows = all(`SELECT s.*, a.status AS attempt_status FROM students s LEFT JOIN attempts a ON a.student_id = s.id WHERE s.test_id = ? ORDER BY s.id`, t.id)
-    .map((s) => [s.id, s.full_name, shownEmail(s.email), s.mobile, s.parent_mobile, s.address, s.attempt_status || 'not started', s.created_at]);
-  sendCsv(res, `${t.exam_code}_${t.name}_students.csv`, ['ID', 'Name', 'Email', 'Mobile', 'Parent Mobile', 'Address', 'Status', 'Registered At'], rows);
+    .map((s) => [s.id, s.full_name, s.application_no || appNoOf(s.email), s.hall_ticket_no || '', shownEmail(s.email), s.mobile, s.parent_mobile, s.address, s.attempt_status || 'not started', s.created_at]);
+  sendCsv(res, `${t.exam_code}_${t.name}_students.csv`, ['ID', 'Name', 'Application No', 'Hall Ticket No', 'Email', 'Mobile', 'Parent Mobile', 'Address', 'Status', 'Registered At'], rows);
 });
 
 module.exports = router;

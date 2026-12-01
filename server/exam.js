@@ -163,7 +163,7 @@ function finalizeExpired(testId) {
 // Standard competition ranking: score desc, then less time taken, then earlier submission.
 function rankings(testId) {
   return all(`
-    SELECT a.*, s.full_name, s.email, s.mobile, s.parent_mobile, s.address,
+    SELECT a.*, s.full_name, s.email, s.mobile, s.parent_mobile, s.address, s.application_no, s.hall_ticket_no,
       ROUND((julianday(a.submitted_at) - julianday(a.started_at)) * 86400) AS time_taken_sec,
       RANK() OVER (ORDER BY a.score DESC, (julianday(a.submitted_at) - julianday(a.started_at)) ASC) AS rank
     FROM attempts a JOIN students s ON s.id = a.student_id

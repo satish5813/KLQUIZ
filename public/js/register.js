@@ -37,25 +37,30 @@
     $('#regBtn').textContent = waiting ? `Registration opens at ${fmtDate(t.start_at)}` : 'Submit & continue';
     // Trial sessions ask only for a name; 'application' exams for the name and application number; 'contact' exams
     // for name, email and mobile.
+    // 'hallticket' (KLEEE) exams ask for name, email, mobile, application number and hall ticket number.
+    const hall = t.registration_mode === 'hallticket';
     const appNo = t.registration_mode === 'application';
     const nameOnly = t.registration_mode === 'name_only' || appNo;
-    const contact = t.registration_mode === 'contact';
+    const contact = t.registration_mode === 'contact' || hall;
     ['address', 'email'].forEach((id) => $(`#${id}`).closest('.field').classList.toggle('hidden', nameOnly || (contact && id === 'address')));
     $('#mobile').closest('.grid-2').classList.toggle('hidden', nameOnly);
     $('#parent_mobile').closest('.field').classList.toggle('hidden', contact);
-    $('#application_no').closest('.field').classList.toggle('hidden', !appNo);
+    $('#application_no').closest('.field').classList.toggle('hidden', !appNo && !hall);
+    $('#hall_ticket_no').closest('.field').classList.toggle('hidden', !hall);
     // Edmission CRM exams: applicants log in on the applicant page with a one-time code (no form here).
     const crm = t.registration_mode === 'crm';
     $('#full_name').closest('.field').classList.toggle('hidden', crm);
     if (crm) {
-      ['address', 'email', 'application_no'].forEach((id) => $(`#${id}`).closest('.field').classList.add('hidden'));
+      ['address', 'email', 'application_no', 'hall_ticket_no'].forEach((id) => $(`#${id}`).closest('.field').classList.add('hidden'));
       $('#mobile').closest('.grid-2').classList.add('hidden');
       if (!waiting) $('#regBtn').textContent = 'Log in with registered email / mobile';
       $('#resumeHint').textContent = 'This exam is only for applicants registered through KL admissions. You will get a one-time login code on your registered email / mobile.';
       return;
     }
     $('label[for=full_name]').textContent = nameOnly && !appNo ? 'Your full name' : 'Full name (as in 10th certificate)';
-    $('#resumeHint').textContent = appNo
+    $('#resumeHint').textContent = hall
+      ? 'Got disconnected? Enter the same application number, hall ticket number, email and mobile to continue your exam.'
+      : appNo
       ? 'Got disconnected? Enter the same application number and name to continue your exam.'
       : nameOnly
         ? 'Got disconnected during the exam? Reopen this page in the same browser to continue.'
@@ -79,7 +84,12 @@
       if (!/^[A-Za-z0-9/-]{3,30}$/.test(v('application_no').replace(/\s+/g, ''))) return 'Enter your application number';
       return $('#agree').checked ? null : 'Please accept the declaration';
     }
-    const contact = mode() === 'contact';
+    const hall = mode() === 'hallticket';
+    if (hall) {
+      if (!/^[A-Za-z0-9/-]{3,30}$/.test(v('application_no').replace(/\s+/g, ''))) return 'Enter your application number';
+      if (!/^[A-Za-z0-9/-]{3,30}$/.test(v('hall_ticket_no').replace(/\s+/g, ''))) return 'Enter your hall ticket number';
+    }
+    const contact = mode() === 'contact' || hall;
     if (!contact && v('address').length < 5) return 'Enter your address';
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v('email'))) return 'Enter a valid email address';
     const m = /^(\+91)?[6-9]\d{9}$/;
@@ -103,6 +113,7 @@
           test_id: Number($('#test').value),
           full_name: $('#full_name').value, address: $('#address').value, email: $('#email').value,
           mobile: $('#mobile').value, parent_mobile: $('#parent_mobile').value, application_no: $('#application_no').value,
+          hall_ticket_no: $('#hall_ticket_no').value,
         } });
         $('#hello').textContent = `${r.returning ? 'Welcome back' : 'Registered'}, ${r.name}. Exam: ${r.test}.`;
         $('#regForm').classList.add('hidden');

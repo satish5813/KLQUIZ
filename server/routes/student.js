@@ -94,6 +94,37 @@ router.post('/register', registerLimiter, (req, res) => {
     return res.json({ ok: true, name: student.full_name, test: test.name, returning });
   }
 
+  // 'hallticket' (KLEEE) asks for name, email, mobile, application number and hall ticket number. One attempt per
+  // application number; a returning candidate must give the same email, mobile and hall ticket number.
+  if (test.registration_mode === 'hallticket') {
+    const appNo = v.str(b.application_no, 'Application number', { min: 3, max: 30 }).replace(/\s+/g, '').toUpperCase();
+    if (!/^[A-Z0-9/-]+$/.test(appNo)) fail(400, 'Application number may contain only letters, digits, / and -');
+    const hallNo = v.str(b.hall_ticket_no, 'Hall ticket number', { min: 3, max: 30 }).replace(/\s+/g, '').toUpperCase();
+    if (!/^[A-Z0-9/-]+$/.test(hallNo)) fail(400, 'Hall ticket number may contain only letters, digits, / and -');
+    if (test.app_allowlist && !test.app_allowlist.split('\n').includes(appNo)) {
+      fail(403, 'This application number is not on the list for this exam. Please check the number, or contact your KL admissions manager.');
+    }
+    const email = v.email(b.email);
+    const mobile = v.mobile(b.mobile, 'Mobile number');
+    let student = get('SELECT * FROM students WHERE test_id = ? AND application_no = ?', test.id, appNo);
+    const returning = !!student;
+    if (student) {
+      if (student.email !== email || student.mobile !== mobile || student.hall_ticket_no !== hallNo) {
+        fail(409, 'This application number is already registered with a different email, mobile or hall ticket number. Enter the same details you used before.');
+      }
+      const a = get('SELECT status FROM attempts WHERE student_id = ?', student.id);
+      if (a && a.status === 'submitted') fail(409, 'You have already submitted this exam.');
+    } else {
+      if (get('SELECT 1 FROM students WHERE test_id = ? AND email = ?', test.id, email)) fail(409, 'This email is already registered for this exam with another application number.');
+      if (get('SELECT 1 FROM students WHERE test_id = ? AND hall_ticket_no = ?', test.id, hallNo)) fail(409, 'This hall ticket number is already registered for this exam with another application number.');
+      const r = run(`INSERT INTO students (test_id, full_name, address, email, mobile, parent_mobile, application_no, hall_ticket_no, reg_ip)
+        VALUES (?, ?, '', ?, ?, '', ?, ?, ?)`, test.id, fullName, email, mobile, appNo, hallNo, req.ip);
+      student = get('SELECT * FROM students WHERE id = ?', r.lastInsertRowid);
+    }
+    res.cookie('kl_reg', sign({ sid: student.id, tid: test.id, role: 'reg' }, 3600), cookieOpts(3600 * 1000));
+    return res.json({ ok: true, name: student.full_name, test: test.name, returning });
+  }
+
   // 'contact' asks for name, email and mobile only; 'full' also for the address and a parent's mobile.
   const full = test.registration_mode !== 'contact';
   const d = {
