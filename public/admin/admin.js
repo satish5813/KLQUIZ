@@ -39,7 +39,7 @@
     document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === parts[0]));
     $('#sidebar').classList.remove('open');
     clear(view).appendChild(el('div.row', [el('span.spinner.dark'), el('span.muted', { text: 'Loading…' })]));
-    const pages = { dashboard, patterns, tests, test: testDetail, bank, settings, usage };
+    const pages = { dashboard, patterns, tests, test: testDetail, bank, settings, usage, ranking: finalRanking };
     handle(pages[parts[0]] || dashboard)(...parts.slice(1));
   }
 
@@ -211,25 +211,127 @@
   }
 
   // ---------------- tests list ----------------
+  // Past exams can be hidden from this list (nothing is deleted); "Show hidden" lists them again.
+  let showHidden = false;
   async function tests() {
-    const [list, tpls] = await Promise.all([api('/api/admin/tests'), api('/api/admin/templates')]);
+    const [every, tpls] = await Promise.all([api('/api/admin/tests'), api('/api/admin/templates')]);
+    const nHidden = every.filter((t) => t.hidden).length;
+    const list = showHidden ? every : every.filter((t) => !t.hidden);
+    const setHidden = (t, hidden) => handle(async () => {
+      await api(`/api/admin/tests/${t.id}/hidden`, { method: 'PUT', body: { hidden } });
+      toast(hidden ? `"${t.name}" hidden. Use "Show hidden" to see it again.` : `"${t.name}" is back in the list`, 'success');
+      route();
+    });
+    const toggle = el('button.btn.secondary', { type: 'button', text: showHidden ? 'Hide hidden exams' : `Show hidden (${nHidden})`,
+      onclick: () => { showHidden = !showHidden; route(); } });
+    if (!nHidden && !showHidden) toggle.disabled = true;
     clear(view).append(
       pageHead('Tests', 'Each test is one exam session with its own paper, pass key and results', [
+        toggle,
         el('button.btn', { type: 'button', text: '+ Create Test', onclick: () => createTest(tpls) }),
       ]),
       el('div.card', list.length ? el('div.table-wrap', el('table.table', [
         el('thead', el('tr', ['Test', 'Exam', 'Status', 'Window', 'Paper', 'Registered', 'Submitted', ''].map((h) => el('th', { text: h })))),
-        el('tbody', list.map((t) => el('tr', [
-          el('td', [el('a', { href: `#/test/${t.id}`, text: t.name }), el('div.small.muted', { text: t.description })]),
+        el('tbody', list.map((t) => el(`tr${t.hidden ? '.hidden-test' : ''}`, [
+          el('td', [el('a', { href: `#/test/${t.id}`, text: t.name }), t.hidden ? el('span.badge.closed', { text: 'HIDDEN', style: 'margin-left:6px' }) : null, el('div.small.muted', { text: t.description })]),
           el('td', el('b', { text: t.exam_code })),
           el('td', badge(t.status)),
           el('td.small', { text: `${fmtDate(t.start_at)} → ${fmtDate(t.end_at)}` }),
           el('td', { text: t.selection_mode === 'random' ? `Random · ${t.total_questions} Qs` : `${t.paper_count}/${t.total_questions}` }),
           el('td', { text: t.students }), el('td', { text: t.submitted }),
-          el('td', el('a.btn.secondary.sm', { href: `#/test/${t.id}`, text: 'Open' })),
+          el('td', el('div.row', [
+            el('a.btn.secondary.sm', { href: `#/test/${t.id}`, text: 'Open' }),
+            el('button.btn.ghost.sm', { type: 'button', text: t.hidden ? 'Unhide' : 'Hide', title: t.hidden ? 'Show this exam in the list again' : 'Hide this past exam from the list (nothing is deleted)', onclick: setHidden(t, !t.hidden) }),
+          ])),
         ]))),
-      ])) : el('div', [el('p.muted', { text: 'No tests yet.' }), el('button.btn', { type: 'button', text: 'Create your first test', onclick: () => createTest(tpls) })])),
+      ])) : el('div', [el('p.muted', { text: nHidden ? `All ${nHidden} exams are hidden. Click "Show hidden" to see them.` : 'No tests yet.' }), el('button.btn', { type: 'button', text: 'Create a test', onclick: () => createTest(tpls) })])),
     );
+  }
+
+  // ---------------- final ranking (several phases -> one merit list) ----------------
+  const RANK_KEY = 'kl_rank_sel';
+  async function finalRanking() {
+    const exams = await api('/api/admin/final-ranking/exams');
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem(RANK_KEY) || '{}') || {}; } catch { saved = {}; }
+    const codes = [...new Set(exams.map((t) => t.exam_code))];
+    const codeSel = el('select', codes.map((c) => el('option', { value: c, text: c })));
+    if (saved.code && codes.includes(saved.code)) codeSel.value = saved.code;
+    const phaseBox = el('div.phase-list');
+    const out = el('div');
+    const picked = () => [...phaseBox.querySelectorAll('input[type=checkbox]:checked')].map((c) => Number(c.value));
+    const drawPhases = () => {
+      const mine = exams.filter((t) => t.exam_code === codeSel.value);
+      const pre = saved.code === codeSel.value && Array.isArray(saved.tests)
+        ? new Set(saved.tests)
+        : new Set(mine.filter((t) => t.submitted > 0 && t.registration_mode !== 'name_only').map((t) => t.id));
+      clear(phaseBox).append(...(mine.length ? mine.map((t) => {
+        const box = el('input', { type: 'checkbox', value: String(t.id) });
+        box.checked = pre.has(t.id);
+        return el('label.check', { style: 'display:flex;gap:8px;align-items:flex-start;margin:6px 0' }, [
+          box,
+          el('span', [el('b', { text: t.name }), ' ', badge(t.status), t.hidden ? el('span.badge.closed', { text: 'HIDDEN', style: 'margin-left:4px' }) : null,
+            el('div.small.muted', { text: `${fmtDate(t.start_at)} → ${fmtDate(t.end_at)} · ${t.submitted} submitted${t.writing ? ` · ${t.writing} writing now` : ''}` })]),
+        ]);
+      }) : [el('p.muted', { text: 'No exams for this code.' })]));
+      clear(out);
+    };
+    codeSel.addEventListener('change', drawPhases);
+    const build = el('button.btn.green', { type: 'button', text: 'Prepare final ranking' });
+    build.addEventListener('click', handle(async () => {
+      const ids = picked();
+      if (!ids.length) { toast('Tick at least one phase', 'error'); return; }
+      saved = { code: codeSel.value, tests: ids };
+      try { localStorage.setItem(RANK_KEY, JSON.stringify(saved)); } catch { /* private window */ }
+      await withBusy(build, async () => {
+        const r = await api(`/api/admin/final-ranking?tests=${ids.join(',')}`);
+        showRanking(r, ids);
+      });
+    }));
+    function showRanking(r, ids) {
+      const shown = r.list.slice(0, 1000);
+      clear(out).append(...[
+        r.still_writing ? el('div.alert.warn.mt', { text: `${r.still_writing} candidate(s) are still writing in the chosen phases. Prepare the ranking again after they finish.` }) : null,
+        el('div.stat-grid.mt', [
+          stat(r.phases.length, 'Phases', ''), stat(r.candidates, 'Candidates ranked', 'green'),
+          stat(r.attempts, 'Exams submitted', ''), stat(r.repeat_candidates, 'Wrote more than one phase (best counted)', 'amber'),
+        ]),
+        el('div.card.mt', [
+          el('div.card-title', [el('h3', { text: `Final merit list — ${codeSel.value}` }), el('div.row', [
+            el('a.btn.sm', { href: `/api/admin/final-ranking.csv?tests=${ids.join(',')}`, text: '⬇ Export final ranking CSV' }),
+          ])]),
+          el('p.small.muted', { text: 'Ranked by percentage of the phase maximum, then fewer wrong answers, then less time taken. A candidate who wrote more than one phase is listed once, with the best result.' }),
+          shown.length ? el('div.table-wrap', el('table.table', [
+            el('thead', el('tr', ['Rank', 'Candidate', 'Phase', 'Score', '%', ...r.sectionNames, 'C / W / U', 'Time', 'Violations', ''].map((h) => el('th', { text: h })))),
+            el('tbody', shown.map((x) => el(`tr${x.rank === 1 ? '.rank-1' : ''}`, [
+              el('td', { text: x.rank }),
+              el('td', [el('b', { text: x.full_name }),
+                el('div.small.muted', { text: [x.application_no && `App ${x.application_no}`, x.hall_ticket_no && `HT ${x.hall_ticket_no}`, x.email, x.mobile].filter(Boolean).join(' · ') }),
+                x.phases_written > 1 ? el('div.small', { text: `Wrote ${x.phases_written} phases (best counted)` }) : null]),
+              el('td.small', { text: x.phase }),
+              el('td', el('b', { text: `${x.score} / ${x.max}` })),
+              el('td', { text: x.pct.toFixed(2) }),
+              ...r.sectionNames.map((n) => el('td', { text: x.sections[n] ?? '—' })),
+              el('td.small', { text: `${x.correct} / ${x.wrong} / ${x.unanswered}` }),
+              el('td.small', { text: fmtDuration(x.time_taken_sec) }),
+              el('td', { text: x.violations }),
+              el('td', el('button.btn.secondary.sm', { type: 'button', text: 'Answer sheet', onclick: handle(() => answerSheet(x.attempt_id)) })),
+            ]))),
+          ])) : el('p.muted', { text: 'No submitted exams in the chosen phases yet.' }),
+          r.list.length > shown.length ? el('p.small.muted', { text: `Showing the top ${shown.length} of ${r.list.length}. The CSV has everyone.` }) : null,
+        ]),
+      ].filter(Boolean));
+    }
+    clear(view).append(
+      pageHead('Final Ranking', 'One merit list for an exam held in several phases'),
+      el('div.card', [
+        field('Exam', codeSel, 'All phases (tests) of this exam are listed below, including hidden ones.'),
+        el('div.field', [el('label', { text: 'Phases to include' }), phaseBox]),
+        el('div.row', [build]),
+      ]),
+      out,
+    );
+    drawPhases();
   }
 
   function createTest(tpls) {

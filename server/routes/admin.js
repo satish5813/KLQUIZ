@@ -78,7 +78,7 @@ router.get('/stats', (req, res) => {
     recent_tests: all(`SELECT t.id, t.name, t.exam_code, t.status, t.start_at,
         (SELECT COUNT(*) FROM students s WHERE s.test_id = t.id) AS students,
         (SELECT COUNT(*) FROM attempts a WHERE a.test_id = t.id AND a.status = 'submitted') AS submitted
-      FROM tests t ORDER BY t.id DESC LIMIT 8`),
+      FROM tests t WHERE t.hidden = 0 ORDER BY t.id DESC LIMIT 8`),
   });
 });
 
@@ -201,6 +201,13 @@ router.get('/tests', (req, res) => {
       (SELECT COALESCE(SUM(question_count), 0) FROM test_sections s WHERE s.test_id = t.id) AS total_questions
     FROM tests t ORDER BY t.id DESC`);
   res.json(rows.map(publicTest));
+});
+
+// Hide a past exam from the Tests list, or show it again. Nothing is deleted.
+router.put('/tests/:id/hidden', (req, res) => {
+  const t = loadTest(req.params.id);
+  run('UPDATE tests SET hidden = ? WHERE id = ?', req.body && req.body.hidden ? 1 : 0, t.id);
+  res.json({ ok: true, hidden: !!(req.body && req.body.hidden) });
 });
 
 function checkWindow(startAt, endAt, durationMin) {
@@ -985,6 +992,85 @@ const sendCsv = (res, name, header, rows) => {
   res.setHeader('Content-Disposition', `attachment; filename="${name.replace(/[^\w.-]/g, '_')}"`);
   res.send(`﻿${[header, ...rows].map((r) => r.map(csvCell).join(',')).join('\r\n')}`);
 };
+
+// ---------------- final ranking across phases ----------------
+// One merit list for an exam conducted in several phases (tests). Scores are compared as a percentage of each
+// phase's maximum, so phases with a different number of questions rank fairly. A candidate who wrote more than one
+// phase (same application number, hall ticket, email or mobile) is listed once, with their best result.
+// Order: percentage, then fewer wrong answers, then less time taken.
+router.get('/final-ranking/exams', (req, res) => {
+  res.json(all(`SELECT t.id, t.exam_code, t.name, t.status, t.hidden, t.start_at, t.end_at, t.registration_mode,
+      (SELECT COUNT(*) FROM attempts a WHERE a.test_id = t.id AND a.status = 'submitted') AS submitted,
+      (SELECT COUNT(*) FROM attempts a WHERE a.test_id = t.id AND a.status = 'in_progress') AS writing
+    FROM tests t ORDER BY t.exam_code, t.start_at IS NULL, t.start_at, t.id`));
+});
+
+function finalRanking(q) {
+  const ids = [...new Set(String(q.tests || '').split(',').map((x) => Number(x)).filter((x) => Number.isInteger(x) && x > 0))];
+  if (!ids.length) fail(400, 'Choose at least one exam phase');
+  if (ids.length > 100) fail(400, 'Too many exam phases');
+  const tests = ids.map((id) => get('SELECT * FROM tests WHERE id = ?', id) || fail(404, `Exam ${id} not found`));
+  tests.forEach((t) => finalizeExpired(t.id));
+  const phases = tests.map((t) => {
+    const secs = sectionsWithPaper(t.id);
+    return { id: t.id, name: t.name, exam_code: t.exam_code, start_at: t.start_at,
+      max: secs.reduce((m, s) => m + s.question_count, 0) * t.marks_correct, sections: secs.map((s) => ({ id: s.id, name: s.name })) };
+  });
+  const byId = new Map(phases.map((p) => [p.id, p]));
+  const appNoOfRow = (r) => r.application_no || appNoOf(r.email);
+  const key = (r) => {
+    const app = appNoOfRow(r);
+    if (app) return `app:${String(app).trim().toUpperCase()}`;
+    if (r.hall_ticket_no) return `ht:${String(r.hall_ticket_no).trim().toUpperCase()}`;
+    if (r.email && !/^(name-only|app):/.test(r.email)) return `em:${String(r.email).trim().toLowerCase()}`;
+    if (r.mobile) return `mo:${String(r.mobile).replace(/\D/g, '').slice(-10)}`;
+    return `st:${r.student_id}`;
+  };
+  const rows = all(`SELECT a.id, a.test_id, a.student_id, a.score, a.correct, a.wrong, a.unanswered, a.violations, a.submit_reason,
+      a.submitted_at, a.section_scores, ROUND((julianday(a.submitted_at) - julianday(a.started_at)) * 86400) AS time_taken_sec,
+      s.full_name, s.email, s.mobile, s.parent_mobile, s.application_no, s.hall_ticket_no
+    FROM attempts a JOIN students s ON s.id = a.student_id
+    WHERE a.status = 'submitted' AND a.test_id IN (${ids.map(() => '?').join(',')})`, ...ids).map((r) => {
+    const p = byId.get(r.test_id);
+    const ss = JSON.parse(r.section_scores || '[]');
+    return { ...r, max: p.max, pct: p.max ? Math.round((r.score / p.max) * 10000) / 100 : 0, phase: p.name,
+      sections: Object.fromEntries(p.sections.map((s) => [s.name, ss.find((x) => x.section_id === s.id)?.score ?? null])) };
+  });
+  const better = (a, b) => b.pct - a.pct || a.wrong - b.wrong || a.time_taken_sec - b.time_taken_sec || a.id - b.id;
+  const groups = new Map();
+  for (const r of rows) { const k = key(r); (groups.get(k) || groups.set(k, []).get(k)).push(r); }
+  const list = [...groups.values()].map((g) => { g.sort(better); return { ...g[0], phases_written: g.length }; }).sort(better);
+  let rank = 0;
+  list.forEach((r, i) => {
+    const prev = list[i - 1];
+    rank = prev && prev.pct === r.pct && prev.wrong === r.wrong && prev.time_taken_sec === r.time_taken_sec ? rank : i + 1;
+    r.rank = rank;
+  });
+  const sectionNames = [...new Set(phases.flatMap((p) => p.sections.map((s) => s.name)))];
+  return { phases, sectionNames, attempts: rows.length, candidates: list.length, repeat_candidates: list.filter((r) => r.phases_written > 1).length,
+    still_writing: get(`SELECT COUNT(*) c FROM attempts WHERE status = 'in_progress' AND test_id IN (${ids.map(() => '?').join(',')})`, ...ids).c, list };
+}
+
+router.get('/final-ranking', (req, res) => {
+  const r = finalRanking(req.query);
+  res.json({ ...r, list: r.list.map((x) => ({
+    rank: x.rank, attempt_id: x.id, full_name: x.full_name, application_no: x.application_no || appNoOf(x.email), hall_ticket_no: x.hall_ticket_no || '',
+    email: shownEmail(x.email), mobile: x.mobile, phase: x.phase, test_id: x.test_id, score: x.score, max: x.max, pct: x.pct,
+    correct: x.correct, wrong: x.wrong, unanswered: x.unanswered, time_taken_sec: x.time_taken_sec, violations: x.violations,
+    submit_reason: x.submit_reason, phases_written: x.phases_written, sections: x.sections,
+  })) });
+});
+
+router.get('/final-ranking.csv', (req, res) => {
+  const r = finalRanking(req.query);
+  const code = [...new Set(r.phases.map((p) => p.exam_code))].join('-');
+  sendCsv(res, `${code}_final_ranking.csv`,
+    ['Rank', 'Name', 'Application No', 'Hall Ticket No', 'Email', 'Mobile', 'Parent Mobile', 'Phase', 'Score', 'Max', 'Percentage', 'Correct', 'Wrong', 'Unanswered',
+      ...r.sectionNames, 'Time (min)', 'Violations', 'Submitted By', 'Phases written', 'Submitted At'],
+    r.list.map((x) => [x.rank, x.full_name, x.application_no || appNoOf(x.email), x.hall_ticket_no || '', shownEmail(x.email), x.mobile, x.parent_mobile, x.phase,
+      x.score, x.max, x.pct, x.correct, x.wrong, x.unanswered, ...r.sectionNames.map((n) => x.sections[n] ?? ''),
+      Math.round(x.time_taken_sec / 60), x.violations, x.submit_reason, x.phases_written, x.submitted_at]));
+});
 
 router.get('/tests/:id/results.csv', (req, res) => {
   const t = loadTest(req.params.id);
