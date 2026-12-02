@@ -166,6 +166,7 @@ function cooled(kind) {
 }
 
 async function sendFrame(reason) {
+  if (!P.running) return;  // the camera stopped (or the exam ended) before a delayed frame was due
   const image = await frameJpeg();
   if (!image) return;
   try {
