@@ -14,6 +14,7 @@ const { DEFAULT_INSTRUCTIONS, bankCode } = require('../seed');
 const proctor = require('../proctor');
 const crm = require('../crm');
 const mailer = require('../mailer');
+const { readStudentSheet } = require('../sheet');
 const { testWindowState } = require('../exam');
 
 const router = express.Router();
@@ -362,27 +363,28 @@ const LIST_COLS = {
   mobile: /mobile|phone|cell|contact\s*no|whats/i,
   full_name: /name/i,
 };
-function parseStudentList(text) {
-  const lines = String(text || '').replace(/^﻿/, '').split(/\r?\n/).map((l) => l.trimEnd()).filter((l) => l.trim());
-  if (lines.length < 2) fail(400, 'Paste the header row and at least one student row');
-  const sep = lines[0].includes('\t') ? '\t' : ',';
-  const cells = (l) => l.split(sep).map((c) => c.trim().replace(/^"(.*)"$/, '$1').trim());
-  const head = cells(lines[0]);
+function parseStudentList(body) {
+  const all = readStudentSheet(body);
+  if (all.length < 2) fail(400, 'The file needs the header row and at least one student row');
+  // The header is the first row that names an application number, email or name column (titles above it are skipped).
+  let h = all.findIndex((r) => r.some((c) => LIST_COLS.application_no.test(c) || LIST_COLS.email.test(c)) && r.some((c) => /name/i.test(c)));
+  if (h < 0) h = 0;
+  const head = all[h];
   const idx = {};
-  head.forEach((h, i) => {
-    if (/father|mother|parent|guardian/i.test(h)) return;
+  head.forEach((hd, i) => {
+    if (/father|mother|parent|guardian/i.test(hd)) return;
     for (const [k, re] of Object.entries(LIST_COLS)) {
-      if (idx[k] === undefined && re.test(h) && !(k === 'full_name' && /appl|hall|mail/i.test(h))) { idx[k] = i; break; }
+      if (idx[k] === undefined && re.test(hd) && !(k === 'full_name' && /appl|hall|mail/i.test(hd))) { idx[k] = i; break; }
     }
   });
-  return { idx, head, rows: lines.slice(1).map((l, n) => ({ line: n + 2, c: cells(l) })) };
+  return { idx, head, rows: all.slice(h + 1).map((c, n) => ({ line: h + n + 2, c })) };
 }
 router.post('/tests/:id/students/import', (req, res) => {
   const t = loadTest(req.params.id);
   if (!LIST_MODES.includes(t.registration_mode)) {
     fail(400, t.registration_mode === 'crm' ? 'CRM exams get their students from the Edmission API, not from an upload' : 'This registration mode does not use a student list');
   }
-  const { idx, rows } = parseStudentList(req.body.text);
+  const { idx, rows } = parseStudentList(req.body || {});
   if (rows.length > 10000) fail(400, 'Upload at most 10,000 students at a time');
   const byNumber = ['hallticket', 'application'].includes(t.registration_mode);
   const need = byNumber ? ['application_no', 'full_name'] : ['full_name', 'email', 'mobile'];

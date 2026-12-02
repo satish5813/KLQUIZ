@@ -896,9 +896,16 @@
     const ta = el('textarea', { rows: 7, spellcheck: 'false', placeholder: `Copy the rows from Excel WITH the header row and paste here.
 Columns needed: ${cols}` });
     const out = el('div.small.mt');
+    const fileIn = el('input', { type: 'file', accept: '.xlsx,.csv,.txt,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv' });
+    const toB64 = (f) => new Promise((ok, bad) => { const rd = new FileReader(); rd.onload = () => ok(String(rd.result).split(',')[1] || ''); rd.onerror = bad; rd.readAsDataURL(f); });
     const btn = el('button.btn', { type: 'button', text: '⬆ Upload student list', onclick: () => withBusy(btn, async () => {
       try {
-        const r = await api(`/api/admin/tests/${t.id}/students/import`, { method: 'POST', body: { text: ta.value } });
+        const f = fileIn.files && fileIn.files[0];
+        if (!f && !ta.value.trim()) throw new Error('Choose the Excel or CSV file first (or paste the rows below)');
+        if (f && f.size > 3.5 * 1024 * 1024) throw new Error('The file is larger than 3.5 MB. Keep only the needed columns, or save it as CSV.');
+        const body = f ? { file: await toB64(f), filename: f.name } : { text: ta.value };
+        const r = await api(`/api/admin/tests/${t.id}/students/import`, { method: 'POST', body });
+        fileIn.value = '';
         clear(out).append(el(`div.alert.${r.skipped_count ? 'warn' : 'success'}`, [
           el('div', { text: `✔ ${r.added} added, ${r.updated} updated, ${r.skipped_count} not taken (of ${r.rows} rows). ${r.listed} students on the list${byNumber ? `; ${r.allowed} application numbers allowed` : ''}.` }),
           ...(r.skipped || []).map((x) => el('div', { text: `Row ${x.line} ${x.key || ''}: ${x.reason}` })),
@@ -916,9 +923,11 @@ Columns needed: ${cols}` });
     return el('div.card', [
       el('div.card-title', [el('h3', { text: 'Upload student list' }), el('span.small.muted', { text: onList ? `${onList} on the list · ${waiting} not registered yet` : 'No list uploaded' })]),
       el('p.small.muted', { text: byNumber
-        ? `Paste the Excel rows with the header row (${cols}). Only these application numbers can register (plus walk-ins added with Spot allow). A candidate registers with the details on the hall ticket; the hall ticket number must match the list. Uploading again adds new students and corrects those who have not registered yet.`
-        : `Paste the Excel rows with the header row (${cols}). Once a list is uploaded, only these emails can register. Uploading again adds new students and corrects those who have not registered yet.` }),
-      ta, el('div.row.mt', [btn, waiting ? clearBtn : null]), out,
+        ? `Choose the Excel (.xlsx) or CSV file of the students, with the header row (${cols}). Only these application numbers can register (plus walk-ins added with Spot allow). A candidate registers with the details on the hall ticket; the hall ticket number must match the list. Uploading again adds new students and corrects those who have not registered yet.`
+        : `Choose the Excel (.xlsx) or CSV file of the students, with the header row (${cols}). Once a list is uploaded, only these emails can register. Uploading again adds new students and corrects those who have not registered yet.` }),
+      el('div.row', [el('b.small', { text: 'Excel (.xlsx) or CSV file:' }), fileIn]),
+      el('details.mt', [el('summary.small', { text: 'Or paste the rows copied from Excel' }), ta]),
+      el('div.row.mt', [btn, waiting ? clearBtn : null]), out,
     ]);
   }
 
