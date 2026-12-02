@@ -827,6 +827,7 @@
     const info = el('span.small.muted');
     const showInfo = () => { info.textContent = list().length ? `${list().length} application numbers allowed` : 'No list: every application number can register'; };
     showInfo();
+    document.addEventListener('kl-allowlist', () => showInfo());
     const nums = el('input', { type: 'text', maxlength: 2000, placeholder: 'e.g. 270121999  (several: separate with commas)', autocapitalize: 'characters', spellcheck: 'false' });
     const result = el('div.small.mt');
     const check = el('input', { type: 'text', maxlength: 30, placeholder: 'Application number', autocapitalize: 'characters', spellcheck: 'false' });
@@ -885,6 +886,42 @@
     ]);
   }
 
+  // Upload student list (exams that do not get their students from the CRM).
+  function uploadListCard(t, rows) {
+    const byNumber = ['application', 'hallticket'].includes(t.registration_mode);
+    const cols = t.registration_mode === 'hallticket' ? 'Application No, Student Name, Hall Ticket No, Email, Mobile'
+      : t.registration_mode === 'application' ? 'Application No, Student Name' : 'Student Name, Email, Mobile';
+    const waiting = rows.filter((s) => s.listed && !s.reg_ip).length;
+    const onList = rows.filter((s) => s.listed).length;
+    const ta = el('textarea', { rows: 7, spellcheck: 'false', placeholder: `Copy the rows from Excel WITH the header row and paste here.
+Columns needed: ${cols}` });
+    const out = el('div.small.mt');
+    const btn = el('button.btn', { type: 'button', text: '⬆ Upload student list', onclick: () => withBusy(btn, async () => {
+      try {
+        const r = await api(`/api/admin/tests/${t.id}/students/import`, { method: 'POST', body: { text: ta.value } });
+        clear(out).append(el(`div.alert.${r.skipped_count ? 'warn' : 'success'}`, [
+          el('div', { text: `✔ ${r.added} added, ${r.updated} updated, ${r.skipped_count} not taken (of ${r.rows} rows). ${r.listed} students on the list${byNumber ? `; ${r.allowed} application numbers allowed` : ''}.` }),
+          ...(r.skipped || []).map((x) => el('div', { text: `Row ${x.line} ${x.key || ''}: ${x.reason}` })),
+        ]));
+        if (r.allowlist !== undefined) { t.app_allowlist = r.allowlist; document.dispatchEvent(new Event('kl-allowlist')); }
+        toast(`${r.added + r.updated} students uploaded`, 'success');
+        ta.value = '';
+      } catch (ex) { clear(out).append(el('div.alert.error', { text: ex.message })); }
+    }) });
+    const clearBtn = el('button.btn.secondary.sm', { type: 'button', text: 'Remove students who have not registered yet', onclick: handle(async () => {
+      if (!(await confirmBox('Remove uploaded students', `Remove the ${waiting} uploaded students who have not registered yet (to upload a corrected list)? Students who already registered are kept.`, 'Remove', 'danger'))) return;
+      const r = await api(`/api/admin/tests/${t.id}/students/listed`, { method: 'DELETE' });
+      toast(`${r.removed} removed`, 'success'); route();
+    }) });
+    return el('div.card', [
+      el('div.card-title', [el('h3', { text: 'Upload student list' }), el('span.small.muted', { text: onList ? `${onList} on the list · ${waiting} not registered yet` : 'No list uploaded' })]),
+      el('p.small.muted', { text: byNumber
+        ? `Paste the Excel rows with the header row (${cols}). Only these application numbers can register (plus walk-ins added with Spot allow). A candidate registers with the details on the hall ticket; the hall ticket number must match the list. Uploading again adds new students and corrects those who have not registered yet.`
+        : `Paste the Excel rows with the header row (${cols}). Once a list is uploaded, only these emails can register. Uploading again adds new students and corrects those who have not registered yet.` }),
+      ta, el('div.row.mt', [btn, waiting ? clearBtn : null]), out,
+    ]);
+  }
+
   async function tabStudents(t, body) {
     const rows = await api(`/api/admin/tests/${t.id}/students`);
     const filter = el('input', { type: 'search', placeholder: 'Search by application no., hall ticket no., name, email or mobile…' });
@@ -898,9 +935,9 @@
           s.revoked ? el('span.badge.red', { text: 'REVOKED' }) : null, faceBadge(s.face_status),
           s.has_photo ? el('a', { href: `/api/admin/students/${s.id}/photo`, target: '_blank', rel: 'noopener', text: 'application photo' }) : null,
           s.has_face_photo ? el('a', { href: `/api/admin/students/${s.id}/photo?live=1`, target: '_blank', rel: 'noopener', text: 'live photo' }) : null,
-        ])] : s.hall_ticket_no ? [el('div', { text: `App No ${s.application_no} · Hall Ticket ${s.hall_ticket_no}` }), el('div.small', { text: `${s.email} · 📱 ${s.mobile}` })]
+        ])] : s.hall_ticket_no ? [el('div', { text: `App No ${s.application_no} · Hall Ticket ${s.hall_ticket_no}` }), el('div.small', { text: s.email.startsWith('list:') ? 'email and mobile given at registration' : `${s.email} · 📱 ${s.mobile}` })]
           : appNo(s.email) ? el('div', { text: `Application No ${appNo(s.email)}` }) : isNameOnly(s.email) ? el('span.muted', { text: 'name only (trial)' }) : [el('div', { text: s.email }), el('div.small', { text: `📱 ${s.mobile} · Parent ${s.parent_mobile}` })]),
-        el('td', s.attempt_status ? badge(s.attempt_status) : el('span.badge', { text: 'NOT STARTED' })),
+        el('td', s.attempt_status ? badge(s.attempt_status) : s.listed && !s.reg_ip ? el('span.badge.pending', { text: 'ON LIST · NOT REGISTERED' }) : el('span.badge', { text: 'NOT STARTED' })),
         el('td', { text: s.score ?? '—' }),
         el('td', { text: s.violations ?? '—' }),
         el('td.small', { text: fmtDate(s.created_at) }),
@@ -922,6 +959,7 @@
     };
     filter.addEventListener('input', render);
     render();
+    if (['application', 'hallticket', 'contact', 'full'].includes(t.registration_mode)) body.append(uploadListCard(t, rows));
     if (['application', 'hallticket'].includes(t.registration_mode)) body.append(spotAllowCard(t));
     body.append(el('div.card', [
       el('div.card-title', [el('h3', { text: `Registered students (${rows.length})` }), el('div.row', [

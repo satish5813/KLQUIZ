@@ -237,7 +237,9 @@ for (const [col, def] of [
   ['revoked', 'INTEGER NOT NULL DEFAULT 0'], ['face_status', "TEXT NOT NULL DEFAULT 'pending'"], ['face_tries', 'INTEGER NOT NULL DEFAULT 0'],
   ['face_checked_at', 'TEXT'], ['face_file', 'TEXT'], ['otp_hash', 'TEXT'], ['otp_expires', 'TEXT'], ['otp_tries', 'INTEGER NOT NULL DEFAULT 0'],
   ['otp_sent_at', 'TEXT'], ['otp_lock_until', 'TEXT'], ['crm_updated_at', 'TEXT'], ['hall_ticket_no', 'TEXT'],
-]) if (!sCols.includes(col)) db.exec(`ALTER TABLE students ADD COLUMN ${col} ${def}`);
+  // 1 = uploaded by the admin from the student list. Until the candidate registers, reg_ip stays NULL.
+  ['listed', 'INTEGER NOT NULL DEFAULT 0'],
+])if (!sCols.includes(col)) db.exec(`ALTER TABLE students ADD COLUMN ${col} ${def}`);
 db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_students_crm ON students(crm_id) WHERE crm_id IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_students_link ON students(link_token) WHERE link_token IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_students_mobile ON students(test_id, mobile);

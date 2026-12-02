@@ -350,6 +350,113 @@ router.post('/tests/:id/status', (req, res) => {
   res.json({ ok: true });
 });
 
+// Upload student list: the admin pastes the rows of the Excel sheet (with its header row) for an exam that does not
+// get its candidates from the CRM. Each row becomes a candidate waiting to register (listed = 1, reg_ip NULL). For
+// application / hall ticket exams their numbers also go on the allowed list, so only they (and spot-allowed walk-ins)
+// can register; for contact / full exams only the uploaded emails can register once a list exists.
+const LIST_MODES = ['hallticket', 'application', 'contact', 'full'];
+const LIST_COLS = {
+  application_no: /appl|app\.?\s*(no|num|id)|^app$/i,
+  hall_ticket_no: /hall/i,
+  email: /mail/i,
+  mobile: /mobile|phone|cell|contact\s*no|whats/i,
+  full_name: /name/i,
+};
+function parseStudentList(text) {
+  const lines = String(text || '').replace(/^﻿/, '').split(/\r?\n/).map((l) => l.trimEnd()).filter((l) => l.trim());
+  if (lines.length < 2) fail(400, 'Paste the header row and at least one student row');
+  const sep = lines[0].includes('\t') ? '\t' : ',';
+  const cells = (l) => l.split(sep).map((c) => c.trim().replace(/^"(.*)"$/, '$1').trim());
+  const head = cells(lines[0]);
+  const idx = {};
+  head.forEach((h, i) => {
+    if (/father|mother|parent|guardian/i.test(h)) return;
+    for (const [k, re] of Object.entries(LIST_COLS)) {
+      if (idx[k] === undefined && re.test(h) && !(k === 'full_name' && /appl|hall|mail/i.test(h))) { idx[k] = i; break; }
+    }
+  });
+  return { idx, head, rows: lines.slice(1).map((l, n) => ({ line: n + 2, c: cells(l) })) };
+}
+router.post('/tests/:id/students/import', (req, res) => {
+  const t = loadTest(req.params.id);
+  if (!LIST_MODES.includes(t.registration_mode)) {
+    fail(400, t.registration_mode === 'crm' ? 'CRM exams get their students from the Edmission API, not from an upload' : 'This registration mode does not use a student list');
+  }
+  const { idx, rows } = parseStudentList(req.body.text);
+  if (rows.length > 10000) fail(400, 'Upload at most 10,000 students at a time');
+  const byNumber = ['hallticket', 'application'].includes(t.registration_mode);
+  const need = byNumber ? ['application_no', 'full_name'] : ['full_name', 'email', 'mobile'];
+  const label = { application_no: 'Application number', hall_ticket_no: 'Hall ticket number', email: 'Email', mobile: 'Mobile', full_name: 'Name' };
+  const missing = need.filter((k) => idx[k] === undefined);
+  if (missing.length) fail(400, `The header row needs a column for: ${missing.map((k) => label[k]).join(', ')}. Found columns are matched by name (e.g. "Application No", "Hall Ticket No", "Student Name", "Email", "Mobile").`);
+
+  const skipped = [];
+  let added = 0, updated = 0;
+  const seen = new Set();
+  const allowed = [];
+  const val = (r, k) => (idx[k] === undefined ? '' : String(r.c[idx[k]] || '').trim());
+  tx(() => {
+    for (const r of rows) {
+      try {
+        const name = val(r, 'full_name').replace(/\s+/g, ' ');
+        if (name.length < 2 || name.length > 120) fail(400, 'Name is missing');
+        const appNo = val(r, 'application_no').replace(/\s+/g, '').toUpperCase();
+        const hallNo = val(r, 'hall_ticket_no').replace(/\s+/g, '').toUpperCase();
+        if (byNumber && !APP_NO_RE.test(appNo)) fail(400, `Application number "${appNo.slice(0, 30)}" is not valid`);
+        if (hallNo && !APP_NO_RE.test(hallNo)) fail(400, `Hall ticket number "${hallNo.slice(0, 30)}" is not valid`);
+        const em = val(r, 'email') ? v.email(val(r, 'email')) : '';
+        const mob = val(r, 'mobile') ? v.mobile(val(r, 'mobile'), 'Mobile') : '';
+        if (!byNumber && (!em || !mob)) fail(400, 'Email and mobile are needed');
+        const key = byNumber ? appNo : em;
+        if (seen.has(key)) fail(400, `${key} appears twice in the list`);
+        seen.add(key);
+
+        const cur = t.registration_mode === 'hallticket' ? get('SELECT * FROM students WHERE test_id = ? AND application_no = ?', t.id, appNo)
+          : t.registration_mode === 'application' ? get('SELECT * FROM students WHERE test_id = ? AND email = ?', t.id, `app:${appNo}`)
+            : get('SELECT * FROM students WHERE test_id = ? AND email = ?', t.id, em);
+        // Email / hall ticket numbers must stay unique within the exam (registration matches on them).
+        const emailKey = t.registration_mode === 'application' ? `app:${appNo}` : em || `list:${appNo}`;
+        if (get('SELECT 1 FROM students WHERE test_id = ? AND email = ? AND id IS NOT ?', t.id, emailKey, cur ? cur.id : null)) fail(409, `Email ${emailKey} is already used by another student of this exam`);
+        if (hallNo && get('SELECT 1 FROM students WHERE test_id = ? AND hall_ticket_no = ? AND id IS NOT ?', t.id, hallNo, cur ? cur.id : null)) fail(409, `Hall ticket ${hallNo} is already used by another student of this exam`);
+        if (byNumber) allowed.push(appNo);
+        if (cur) {
+          if (!cur.listed || cur.reg_ip) { skipped.push({ line: r.line, key, reason: 'already registered (kept as it is)' }); continue; }
+          run('UPDATE students SET full_name = ?, email = ?, mobile = ?, hall_ticket_no = ? WHERE id = ?', name, emailKey, mob, hallNo || null, cur.id);
+          updated++;
+        } else {
+          run(`INSERT INTO students (test_id, full_name, address, email, mobile, parent_mobile, application_no, hall_ticket_no, reg_ip, listed)
+               VALUES (?, ?, '', ?, ?, '', ?, ?, NULL, 1)`, t.id, name, emailKey, mob, appNo || null, hallNo || null);
+          added++;
+        }
+      } catch (e) {
+        skipped.push({ line: r.line, key: val(r, byNumber ? 'application_no' : 'email') || val(r, 'full_name'), reason: e.message });
+      }
+    }
+    if (allowed.length) {
+      const list = t.app_allowlist ? t.app_allowlist.split('\n') : [];
+      const have = new Set(list);
+      run('UPDATE tests SET app_allowlist = ? WHERE id = ?', [...list, ...allowed.filter((n) => !have.has(n) && have.add(n))].join('\n'), t.id);
+    }
+  });
+  const fresh = get('SELECT app_allowlist FROM tests WHERE id = ?', t.id).app_allowlist;
+  res.json({ added, updated, skipped: skipped.slice(0, 200), skipped_count: skipped.length, rows: rows.length,
+    allowed: fresh ? fresh.split('\n').length : 0, allowlist: fresh,
+    listed: get('SELECT COUNT(*) c FROM students WHERE test_id = ? AND listed = 1', t.id).c });
+});
+// Removes the uploaded candidates who have not registered yet (to upload a corrected list).
+router.delete('/tests/:id/students/listed', (req, res) => {
+  const t = loadTest(req.params.id);
+  const gone = all('SELECT application_no FROM students WHERE test_id = ? AND listed = 1 AND reg_ip IS NULL', t.id).map((r) => r.application_no).filter(Boolean);
+  const r = run('DELETE FROM students WHERE test_id = ? AND listed = 1 AND reg_ip IS NULL AND id NOT IN (SELECT student_id FROM attempts)', t.id);
+  if (gone.length && t.app_allowlist) {
+    const drop = new Set(gone);
+    const keep = t.app_allowlist.split('\n').filter((n) => !drop.has(n));
+    // Never empty the list by accident: an empty list lets every application number in.
+    if (keep.length) run('UPDATE tests SET app_allowlist = ? WHERE id = ?', keep.join('\n'), t.id);
+  }
+  res.json({ removed: Number(r.changes) });
+});
+
 // Spot allow: on the exam day, add a walk-in candidate's application number to the allowed list without editing
 // the whole exam. Only for exams that use an allowed list (an empty list already lets every number in).
 const APP_NO_RE = /^[A-Z0-9/-]{3,30}$/;
@@ -621,7 +728,7 @@ router.delete('/tests/:id/paper/:qid', (req, res) => {
 router.get('/tests/:id/students', (req, res) => {
   const t = loadTest(req.params.id);
   finalizeExpired(t.id);
-  res.json(all(`SELECT s.id, s.full_name, s.address, s.email, s.mobile, s.parent_mobile, s.created_at, s.reg_ip,
+  res.json(all(`SELECT s.id, s.full_name, s.address, s.email, s.mobile, s.parent_mobile, s.created_at, s.reg_ip, s.listed,
       s.crm_id, s.application_no, s.hall_ticket_no, s.taxonomy, s.payment_at, s.revoked, s.face_status, s.face_tries, s.photo_file IS NOT NULL AS has_photo, s.face_file IS NOT NULL AS has_face_photo,
       a.id AS attempt_id, a.status AS attempt_status, a.started_at, a.submitted_at, a.score, a.violations
     FROM students s LEFT JOIN attempts a ON a.student_id = s.id WHERE s.test_id = ? ORDER BY s.id DESC`, t.id));
