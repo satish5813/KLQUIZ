@@ -356,10 +356,24 @@ function watchTracks() {
   P.stream.getTracks().forEach((t) => {
     t.addEventListener('ended', () => {
       if (!P.running) return;
+      if (P.optional) { cameraLost(t.kind); return; }
       post('/api/student/proctor/event', { kind: t.kind === 'video' ? 'camera_off' : 'mic_off' }).catch(() => {});
       blocked(t.kind === 'video' ? 'Your camera was turned off.' : 'Your microphone was turned off.');
     });
   });
+}
+
+// Camera optional exam: the camera or microphone stopped. The exam is not blocked; it continues without the camera
+// and the attempt is marked "Camera lost".
+function cameraLost(kind) {
+  post('/api/student/proctor/event', { kind: 'camera_lost', detail: kind === 'video' ? 'camera' : 'microphone' }).catch(() => {});
+  stop();
+  const n = document.createElement('div');
+  n.className = 'alert warn';
+  n.style.cssText = 'position:fixed;left:50%;top:12px;transform:translateX(-50%);z-index:9999;max-width:560px;box-shadow:0 4px 18px rgba(0,0,0,.2)';
+  n.textContent = `Your ${kind === 'video' ? 'camera' : 'microphone'} stopped. Continue your exam: it now runs without camera proctoring, and this is recorded.`;
+  document.body.appendChild(n);
+  setTimeout(() => n.remove(), 12000);
 }
 
 function blocked(msg) {
@@ -493,6 +507,7 @@ function liveStart(info) {
 async function begin(info) {
   if (P.running || !P.stream) return;
   P.running = true;
+  P.optional = !!(info && info.test && info.test.camera_optional);
   liveStart(info);
   P.extended = !!(window.screen && window.screen.isExtended);
   const pip = $('#procPip');

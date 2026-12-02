@@ -259,6 +259,7 @@ router.put('/tests/:id', (req, res) => {
     registration_mode: ['name_only', 'contact', 'application', 'hallticket', 'crm'].includes(b.registration_mode) ? b.registration_mode : 'full',
     proctor_mode: ['ai', 'browser'].includes(b.proctor_mode) ? b.proctor_mode : 'offline',
     proctor_lab: b.proctor_lab ? 1 : 0,
+    camera_optional: b.camera_optional ? 1 : 0,
     shuffle_questions: b.shuffle_questions ? 1 : 0,
     shuffle_options: b.shuffle_options ? 1 : 0,
     show_result: b.show_result ? 1 : 0,
@@ -733,7 +734,7 @@ router.get('/tests/:id/students', (req, res) => {
   finalizeExpired(t.id);
   res.json(all(`SELECT s.id, s.full_name, s.address, s.email, s.mobile, s.parent_mobile, s.created_at, s.reg_ip, s.listed,
       s.crm_id, s.application_no, s.hall_ticket_no, s.taxonomy, s.payment_at, s.revoked, s.face_status, s.face_tries, s.photo_file IS NOT NULL AS has_photo, s.face_file IS NOT NULL AS has_face_photo,
-      a.id AS attempt_id, a.status AS attempt_status, a.started_at, a.submitted_at, a.score, a.violations
+      a.id AS attempt_id, a.status AS attempt_status, a.started_at, a.submitted_at, a.score, a.violations, a.camera
     FROM students s LEFT JOIN attempts a ON a.student_id = s.id WHERE s.test_id = ? ORDER BY s.id DESC`, t.id));
 });
 
@@ -865,7 +866,7 @@ router.get('/tests/:id/proctoring', (req, res) => {
   const rows = all(`SELECT a.*, s.full_name, s.email, s.mobile FROM attempts a JOIN students s ON s.id = a.student_id
     WHERE a.test_id = ? ORDER BY a.proctor_high DESC, a.proctor_flags DESC, a.id`, t.id).map((a) => ({
     attempt_id: a.id, student_id: a.student_id, full_name: a.full_name, contact: shownEmail(a.email) || a.mobile, status: a.status,
-    started_at: a.started_at, submitted_at: a.submitted_at, ...proctorSummary(a),
+    started_at: a.started_at, submitted_at: a.submitted_at, camera: a.camera, ...proctorSummary(a),
   }));
   const usd = rows.reduce((m, r) => m + r.cost_usd, 0);
   res.json({

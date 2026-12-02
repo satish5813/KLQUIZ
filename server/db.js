@@ -166,6 +166,15 @@ if (!db.prepare('PRAGMA table_info(tests)').all().some((c) => c.name === 'procto
 if (!db.prepare('PRAGMA table_info(tests)').all().some((c) => c.name === 'proctor_lab')) {
   db.exec('ALTER TABLE tests ADD COLUMN proctor_lab INTEGER NOT NULL DEFAULT 0');
 }
+// Camera optional: in an online-proctored exam, a candidate whose device has no working camera (or whose camera stops)
+// writes it as a normal exam instead of being stopped. attempts.camera records it: NULL = proctored with the camera,
+// 'none' = no camera from the start, 'lost' = the camera stopped during the exam.
+if (!db.prepare('PRAGMA table_info(tests)').all().some((c) => c.name === 'camera_optional')) {
+  db.exec('ALTER TABLE tests ADD COLUMN camera_optional INTEGER NOT NULL DEFAULT 0');
+}
+if (!db.prepare('PRAGMA table_info(attempts)').all().some((c) => c.name === 'camera')) {
+  db.exec('ALTER TABLE attempts ADD COLUMN camera TEXT');
+}
 // AI proctoring totals per attempt (Gemini calls, tokens and their cost) and the number of flagged incidents.
 if (!db.prepare('PRAGMA table_info(attempts)').all().some((c) => c.name === 'ai_calls')) {
   db.exec(`ALTER TABLE attempts ADD COLUMN ai_calls INTEGER NOT NULL DEFAULT 0;

@@ -40,6 +40,9 @@ const KINDS = {
   camera_dark: [2, 'Camera covered or the room is too dark'],
   talking: [2, 'Lips moving — candidate talking'],
   eyes_away: [2, 'Eyes looking away from the screen'],
+  // camera optional exams: written without the camera
+  no_camera: [1, 'No working camera: wrote the exam without camera proctoring'],
+  camera_lost: [1, 'Camera stopped during the exam: continued without camera proctoring'],
   // AI
   ai_person: [3, 'AI: another person is present'],
   ai_no_face: [2, 'AI: candidate not visible'],

@@ -326,6 +326,7 @@
       end_at: el('input', { type: 'datetime-local', value: toLocalInput(t.end_at) }),
       shuffle_questions: el('input', { type: 'checkbox', checked: t.shuffle_questions }),
       proctor_lab: el('input', { type: 'checkbox', checked: !!t.proctor_lab }),
+      camera_optional: el('input', { type: 'checkbox', checked: !!t.camera_optional }),
       shuffle_options: el('input', { type: 'checkbox', checked: t.shuffle_options }),
       show_result: el('input', { type: 'checkbox', checked: t.show_result }),
       instructions: el('textarea', { rows: 9, value: t.instructions, maxlength: 8000 }),
@@ -429,7 +430,7 @@
       await api(`/api/admin/tests/${t.id}`, { method: 'PUT', body: {
         name: f.name.value, description: f.description.value, duration_min: Number(f.duration_min.value),
         marks_correct: Number(f.marks_correct.value), marks_wrong: Number(f.marks_wrong.value), max_violations: Number(f.max_violations.value),
-        mix_easy: Number(f.mix_easy.value), mix_medium: Number(f.mix_medium.value), mix_hard: Number(f.mix_hard.value), selection_mode: f.selection_mode.value, registration_mode: f.registration_mode.value, proctor_mode: f.proctor_mode.value, proctor_lab: f.proctor_lab.checked,
+        mix_easy: Number(f.mix_easy.value), mix_medium: Number(f.mix_medium.value), mix_hard: Number(f.mix_hard.value), selection_mode: f.selection_mode.value, registration_mode: f.registration_mode.value, proctor_mode: f.proctor_mode.value, proctor_lab: f.proctor_lab.checked, camera_optional: f.camera_optional.checked,
         start_at: f.start_at.value ? new Date(f.start_at.value).toISOString() : null,
         end_at: f.end_at.value ? new Date(f.end_at.value).toISOString() : null,
         shuffle_questions: f.shuffle_questions.checked, shuffle_options: f.shuffle_options.checked, show_result: f.show_result.checked,
@@ -461,6 +462,7 @@
           el('label.check', [f.shuffle_options, 'Shuffle options per student']),
           el('label.check', [f.show_result, 'Show score & rank to student after submit']),
           el('label.check', [f.proctor_lab, 'Lab session: proctor the candidate only (ignore other students, staff, monitors and room noise; talking = lip movement)']),
+          el('label.check', [f.camera_optional, 'Camera optional: a candidate whose computer has no working camera, or whose camera stops, writes a normal exam instead of being stopped (marked "No camera" / "Camera lost")']),
         ]),
       ]),
       crmCard,
@@ -946,7 +948,7 @@ Columns needed: ${cols}` });
           s.has_face_photo ? el('a', { href: `/api/admin/students/${s.id}/photo?live=1`, target: '_blank', rel: 'noopener', text: 'live photo' }) : null,
         ])] : s.hall_ticket_no ? [el('div', { text: `App No ${s.application_no} · Hall Ticket ${s.hall_ticket_no}` }), el('div.small', { text: s.email.startsWith('list:') ? 'email and mobile given at registration' : `${s.email} · 📱 ${s.mobile}` })]
           : appNo(s.email) ? el('div', { text: `Application No ${appNo(s.email)}` }) : isNameOnly(s.email) ? el('span.muted', { text: 'name only (trial)' }) : [el('div', { text: s.email }), el('div.small', { text: `📱 ${s.mobile} · Parent ${s.parent_mobile}` })]),
-        el('td', s.attempt_status ? badge(s.attempt_status) : s.listed && !s.reg_ip ? el('span.badge.pending', { text: 'ON LIST · NOT REGISTERED' }) : el('span.badge', { text: 'NOT STARTED' })),
+        el('td', s.attempt_status ? [badge(s.attempt_status), s.camera ? el('span.badge.pending', { text: s.camera === 'none' ? 'NO CAMERA' : 'CAMERA LOST', style: 'margin-left:4px' }) : ''] : s.listed && !s.reg_ip ? el('span.badge.pending', { text: 'ON LIST · NOT REGISTERED' }) : el('span.badge', { text: 'NOT STARTED' })),
         el('td', { text: s.score ?? '—' }),
         el('td', { text: s.violations ?? '—' }),
         el('td.small', { text: fmtDate(s.created_at) }),
@@ -1079,13 +1081,13 @@ Columns needed: ${cols}` });
     if (r.proctor_mode === 'ai' && r.ai.failing) {
       body.append(el('div.alert.error', { text: 'AI checks are failing right now, so only the browser findings are being recorded. Gemini says: ' + r.ai.error + ' (Check the Gemini API key and billing in Google AI Studio.)' }));
     }
-    const filter = el('select', [['', 'All candidates'], ['high', 'High risk'], ['medium', 'Medium risk'], ['flagged', 'Any finding']].map(([v, l]) => el('option', { value: v, text: l })));
+    const filter = el('select', [['', 'All candidates'], ['high', 'High risk'], ['medium', 'Medium risk'], ['flagged', 'Any finding'], ['nocam', 'Wrote without camera']].map(([v, l]) => el('option', { value: v, text: l })));
     const tbody = el('tbody');
     const render = () => {
       const f = filter.value;
-      clear(tbody).append(...r.rows.filter((x) => !f || (f === 'flagged' ? x.flags > 0 : x.risk === f)).map((x) => el('tr', [
+      clear(tbody).append(...r.rows.filter((x) => !f || (f === 'flagged' ? x.flags > 0 : f === 'nocam' ? !!x.camera : x.risk === f)).map((x) => el('tr', [
         el('td', [el('b', { text: x.full_name }), el('div.small.muted', { text: x.contact })]),
-        el('td', badge(x.status)),
+        el('td', [badge(x.status), x.camera ? el('span.badge.pending', { text: x.camera === 'none' ? 'NO CAMERA' : 'CAMERA LOST', style: 'margin-left:4px' }) : '']),
         el('td', riskBadge(x.risk)),
         el('td', { text: x.flags }),
         el('td', { text: x.high }),

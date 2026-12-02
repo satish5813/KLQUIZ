@@ -38,7 +38,14 @@
     if (resuming) $('#iNote').textContent = 'Your exam is in progress. The timer has kept running.';
     else if (t.state !== 'open') $('#iNote').textContent = 'The exam window is not open yet. Wait for the invigilator.';
     S.proctored = t.proctor_mode === 'ai' || t.proctor_mode === 'browser';
-    if (S.proctored) $('#iMarks').textContent += ' · Proctored online: camera and microphone stay on throughout';
+    if (S.proctored && t.camera_optional && $('#camRule')) {
+      $('#camRule').textContent = 'Do not switch off or cover the camera. If it stops, the exam continues without camera proctoring and this is recorded.';
+    }
+    if (S.proctored) {
+      $('#iMarks').textContent += t.camera_optional
+        ? ' · Proctored online when this computer has a working camera and microphone; without them you write a normal exam'
+        : ' · Proctored online: camera and microphone stay on throughout';
+    }
     $('#iAgree').addEventListener('change', updateStart);
     if (S.proctored) setupProctor();
     $('#startBtn').addEventListener('click', start);
@@ -55,6 +62,8 @@
 
   async function setupProctor() {
     proctorOk = false;
+    S.noCamera = false;
+    $('#procErr').className = 'alert error hidden';
     updateStart();
     $('#procCard').classList.remove('hidden');
     $('#procErr').classList.add('hidden');
@@ -73,6 +82,19 @@
           : x.faces > 1 ? 'Only you should be in the camera view' : 'Checking…';
     }, { lab: !!S.info.test.proctor_lab });
     proctorOk = r.camera && r.mic && r.face && r.screen;
+    // Camera optional: no working camera / microphone on this computer -> the exam is written without the camera.
+    if (!proctorOk && S.info.test.camera_optional && r.error) {
+      S.noCamera = true;
+      proctorOk = true;
+      $('#procHint').textContent = 'No camera';
+      $('#procErr').className = 'alert warn';
+      $('#procErr').textContent = 'No working camera or microphone was found on this computer. You can still write the exam '
+        + 'without camera proctoring; this is recorded. If this computer has a camera, allow it (lock icon in the address bar) and click "Check again".';
+      $('#procErr').classList.remove('hidden');
+      $('#procRetry').classList.remove('hidden');
+      updateStart();
+      return;
+    }
     if (!proctorOk) {
       mark('face', r.face ? 'ok' : 'bad');
       $('#procErr').textContent = r.error
@@ -102,7 +124,10 @@
     try {
       await api('/api/student/start', { method: 'POST' });
       await loadPaper();
-      if (S.proctored && S.started) (await proctorApi()).begin(S.info);
+      if (S.proctored && S.started) {
+        if (S.noCamera) api('/api/student/proctor/event', { method: 'POST', body: { kind: 'no_camera' } }).catch(() => {});
+        else (await proctorApi()).begin(S.info);
+      }
     } catch (e) {
       btn.disabled = false;
       $('#iErr').textContent = e.message; $('#iErr').classList.remove('hidden');

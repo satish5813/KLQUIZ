@@ -365,6 +365,7 @@ router.get('/exam', (req, res) => {
       id: test.id, name: test.name, exam_code: test.exam_code, description: test.description, duration_min: test.duration_min,
       marks_correct: test.marks_correct, marks_wrong: test.marks_wrong, max_violations: test.max_violations,
       instructions: test.instructions, state: testWindowState(test), proctor_mode: test.proctor_mode, proctor_lab: !!test.proctor_lab,
+      camera_optional: !!test.camera_optional,
       sections: sectionsWithPaper(test.id).map((x) => ({ name: x.name, question_count: x.question_count })),
     },
     attempt: a ? { status: a.status, deadline_at: a.deadline_at } : null,
@@ -499,10 +500,11 @@ function paced(key, ms) {
 }
 function proctoredAttempt(req) {
   const a = activeAttempt(req.student.id);
-  const test = get('SELECT proctor_mode, proctor_lab FROM tests WHERE id = ?', a.test_id);
+  const test = get('SELECT proctor_mode, proctor_lab, camera_optional FROM tests WHERE id = ?', a.test_id);
   if (!['ai', 'browser'].includes(test.proctor_mode)) fail(400, 'This exam is not proctored online');
   a.proctor_mode = test.proctor_mode;
   a.proctor_lab = !!test.proctor_lab;
+  a.camera_optional = !!test.camera_optional;
   return a;
 }
 const b64 = (val, max, what) => {
@@ -536,6 +538,15 @@ router.post('/proctor/event', (req, res) => {
   const a = proctoredAttempt(req);
   const kind = proctor.BROWSER_KINDS.includes(req.body.kind) ? req.body.kind : null;
   if (!kind) fail(400, 'Unknown event');
+  // Camera optional: the candidate writes without the camera. Recorded on the attempt once.
+  if (kind === 'no_camera' || kind === 'camera_lost') {
+    if (!a.camera_optional) fail(400, 'This exam needs the camera');
+    const was = get('SELECT camera FROM attempts WHERE id = ?', a.id).camera;
+    if (was) return res.json({ ok: true });
+    run('UPDATE attempts SET camera = ? WHERE id = ?', kind === 'no_camera' ? 'none' : 'lost', a.id);
+    proctor.addEvent(a, 'browser', kind, v.str(req.body.detail, 'detail', { required: false, max: 200 }) || '');
+    return res.json({ ok: true });
+  }
   if (!paced(`${a.id}:ev:${kind}`, 10000)) proctor.addEvent(a, 'browser', kind, v.str(req.body.detail, 'detail', { required: false, max: 200 }) || '');
   res.json({ ok: true });
 });
