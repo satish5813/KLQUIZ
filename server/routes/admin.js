@@ -358,7 +358,8 @@ router.post('/tests/:id/status', (req, res) => {
 const LIST_MODES = ['hallticket', 'application', 'contact', 'full'];
 const LIST_COLS = {
   application_no: /appl|app\.?\s*(no|num|id)|^app$/i,
-  hall_ticket_no: /hall/i,
+  // "Hall Ticket No", or the short form "HT NO" / "H.T. No." / "HTNO" used in the admissions sheets.
+  hall_ticket_no: /hall|^\s*h\.?\s*t\.?\s*(no|num|number)?\.?\s*$/i,
   email: /mail/i,
   mobile: /mobile|phone|cell|contact\s*no|whats/i,
   full_name: /name/i,
