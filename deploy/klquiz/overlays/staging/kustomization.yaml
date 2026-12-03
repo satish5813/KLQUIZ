@@ -10,7 +10,7 @@ resources:
   - ../../live
 images:
   - name: ghcr.io/satish5813/klquiz
-    newTag: "4c5dcfb69c87"
+    newTag: "1b396177605f"
 patches:
   - target: {kind: Ingress, name: klquiz}
     patch: |
