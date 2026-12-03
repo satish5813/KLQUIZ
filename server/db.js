@@ -169,6 +169,23 @@ if (!db.prepare('PRAGMA table_info(tests)').all().some((c) => c.name === 'procto
 // Camera optional: in an online-proctored exam, a candidate whose device has no working camera (or whose camera stops)
 // writes it as a normal exam instead of being stopped. attempts.camera records it: NULL = proctored with the camera,
 // 'none' = no camera from the start, 'lost' = the camera stopped during the exam.
+// spot: candidate issued a spot application number (walk-in), flagged in the admin lists.
+if (!db.prepare('PRAGMA table_info(students)').all().some((c) => c.name === 'spot')) {
+  db.exec('ALTER TABLE students ADD COLUMN spot INTEGER NOT NULL DEFAULT 0');
+  // Spot numbers already issued (e.g. KLEEE27-SP0001). A brand-new database has no application_no column yet at this point.
+  if (db.prepare('PRAGMA table_info(students)').all().some((c) => c.name === 'application_no')) db.exec("UPDATE students SET spot = 1 WHERE application_no GLOB '*-SP[0-9]*'");
+}
+// Who did what to a candidate's exam (invigilator / admin actions: end exam, retake).
+db.exec(`CREATE TABLE IF NOT EXISTS admin_actions (
+  id INTEGER PRIMARY KEY,
+  at TEXT NOT NULL,
+  admin TEXT NOT NULL,
+  action TEXT NOT NULL,
+  test_id INTEGER,
+  student_id INTEGER,
+  student_name TEXT,
+  detail TEXT NOT NULL DEFAULT ''
+);`);
 // role: 'admin' (full access) or 'proctor' (invigilator: may only watch candidates of live exams).
 if (!db.prepare('PRAGMA table_info(admins)').all().some((c) => c.name === 'role')) {
   db.exec("ALTER TABLE admins ADD COLUMN role TEXT NOT NULL DEFAULT 'admin'; ALTER TABLE admins ADD COLUMN full_name TEXT NOT NULL DEFAULT '';");

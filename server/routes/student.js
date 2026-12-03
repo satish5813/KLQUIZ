@@ -127,7 +127,7 @@ router.post('/register', registerLimiter, (req, res) => {
       if (get('SELECT 1 FROM students WHERE test_id = ? AND hall_ticket_no = ? AND id <> ?', test.id, hallNo, student.id)) fail(409, 'This hall ticket number is already registered for this exam with another application number.');
       // Spot numbers are issued before the candidate is known: they are listed as "Spot candidate" and take the name typed here.
       const name = student.full_name === SPOT_NAME ? fullName : student.full_name;
-      run('UPDATE students SET full_name = ?, email = ?, mobile = ?, hall_ticket_no = ?, reg_ip = ? WHERE id = ?', name, email, mobile, hallNo, req.ip, student.id);
+      run('UPDATE students SET full_name = ?, email = ?, mobile = ?, hall_ticket_no = ?, reg_ip = ?, spot = MAX(spot, ?) WHERE id = ?', name, email, mobile, hallNo, req.ip, student.full_name === SPOT_NAME ? 1 : 0, student.id);
       student = get('SELECT * FROM students WHERE id = ?', student.id);
     } else if (student) {
       if (student.email !== email || student.mobile !== mobile || student.hall_ticket_no !== hallNo) {

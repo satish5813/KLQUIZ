@@ -31,6 +31,7 @@
 
   let isProctor = false;
   let watchTimer = null;
+  let watchReload = null; // Live Watch refresh after an invigilator action
   const handle = (fn) => async (...args) => {
     try { return await fn(...args); } catch (e) {
       if (e.status === 401) { location.href = '/admin/login.html'; return undefined; }
@@ -1052,7 +1053,7 @@ Columns needed: ${cols}` });
         el('td', { text: s.id }),
         el('td', [el('b', { text: s.full_name }), el('div.small.muted', { text: s.address })]),
         el('td', s.crm_id ? [el('div', { text: `${s.application_no} · ${s.taxonomy || ''}` }), el('div.small', { text: `${s.email} · 📱 ${s.mobile}` }), el('div.small.row', [
-          s.revoked ? el('span.badge.red', { text: 'REVOKED' }) : null, faceBadge(s.face_status),
+          s.revoked ? el('span.badge.red', { text: 'REVOKED' }) : null, s.spot ? el('span.badge.blue', { text: 'SPOT' }) : null, faceBadge(s.face_status),
           s.has_photo ? el('a', { href: `/api/admin/students/${s.id}/photo`, target: '_blank', rel: 'noopener', text: 'application photo' }) : null,
           s.has_face_photo ? el('a', { href: `/api/admin/students/${s.id}/photo?live=1`, target: '_blank', rel: 'noopener', text: 'live photo' }) : null,
         ])] : s.hall_ticket_no ? [el('div', { text: `App No ${s.application_no} · Hall Ticket ${s.hall_ticket_no}` }), el('div.small', { text: s.email.startsWith('list:') ? 'email and mobile given at registration' : `${s.email} · 📱 ${s.mobile}` })]
@@ -1244,8 +1245,9 @@ Columns needed: ${cols}` });
       return;
     }
     const pick = el('select', exams.map((t) => el('option', { value: t.id, text: `${t.name} — ${t.writing} writing`, selected: String(t.id) === String(saved.test) })));
+    watchReload = () => load();
     const q = el('input', { type: 'search', placeholder: 'Search name / application / hall ticket', value: saved.q || '' });
-    const risk = el('select', [['', 'All candidates'], ['flagged', 'With findings'], ['high', 'High risk'], ['medium', 'Medium risk'], ['nocam', 'No camera / camera lost']]
+    const risk = el('select', [['', 'Writing now'], ['flagged', 'With findings'], ['high', 'High risk'], ['medium', 'Medium risk'], ['nocam', 'No camera / camera lost'], ['spot', 'Spot candidates'], ['finished', 'Finished in the last hour']]
       .map(([v, l]) => el('option', { value: v, text: l, selected: v === (saved.risk || '') })));
     const groups = el('select', [1, 2, 3, 4, 5, 6, 8, 10].map((n) => el('option', { value: n, text: n === 1 ? 'Everyone' : `Split into ${n} groups`, selected: n === Number(saved.groups || 1) })));
     const group = el('select');
@@ -1276,21 +1278,24 @@ Columns needed: ${cols}` });
       const f = risk.value;
       const rows = data.rows.filter((x) => mine.has(x.attempt_id)
         && (!term || [x.full_name, x.application_no, x.hall_ticket_no, x.contact].some((v) => String(v || '').toLowerCase().includes(term)))
-        && (!f || (f === 'flagged' ? x.flags > 0 : f === 'nocam' ? !!x.camera : x.risk === f)));
+        && (f === 'finished' ? x.status === 'submitted' : x.status !== 'submitted')
+        && (!f || f === 'finished' || (f === 'flagged' ? x.flags > 0 : f === 'nocam' ? !!x.camera : f === 'spot' ? x.spot : x.risk === f)));
       const pages = Math.max(1, Math.ceil(rows.length / PAGE));
       if (page >= pages) page = pages - 1;
-      info.textContent = `${data.rows.length} writing now · showing ${rows.length} · updated ${new Date(data.now).toLocaleTimeString('en-IN')}`;
+      const writing = data.rows.filter((x) => x.status !== 'submitted').length;
+      info.textContent = `${writing} writing now · showing ${rows.length} · updated ${new Date(data.now).toLocaleTimeString('en-IN')}`;
       const stamp = Date.parse(data.now);
       clear(grid).append(...rows.slice(page * PAGE, (page + 1) * PAGE).map((x) => el('button.watch-tile' + (x.risk === 'high' ? '.risk-high' : x.risk === 'medium' ? '.risk-med' : ''), { type: 'button', title: 'Open the proctoring report', onclick: handle(() => proctorReport(x.attempt_id)) }, [
         x.camera === 'none' ? el('div.watch-nocam', { text: 'Writing without a camera' })
           : el('img', { src: `/api/admin/attempts/${x.attempt_id}/live.jpg?t=${stamp}`, alt: x.full_name, loading: 'lazy', onerror: (e) => { e.target.replaceWith(el('div.watch-nocam', { text: 'No photo yet' })); } }),
         el('div.watch-name', { text: x.full_name }),
         el('div.small.muted', { text: [x.application_no, x.hall_ticket_no].filter(Boolean).join(' · ') || x.contact }),
-        el('div.watch-meta', [riskBadge(x.risk), x.camera === 'lost' ? el('span.badge.pending', { text: 'CAMERA LOST' }) : null,
+        el('div.watch-meta', [riskBadge(x.risk), x.spot ? el('span.badge.blue', { text: 'SPOT' }) : null, x.camera === 'lost' ? el('span.badge.pending', { text: 'CAMERA LOST' }) : null,
+          x.status === 'submitted' ? el('span.badge.submitted', { text: 'FINISHED' }) : null,
           el('span.small', { text: `${x.flags} finding${x.flags === 1 ? '' : 's'}` })]),
-        el('div.small.muted', { text: `${ago(x.frame_at)} · ${left(x.deadline_at)}` }),
+        el('div.small.muted', { text: x.status === 'submitted' ? `finished ${new Date(x.submitted_at).toLocaleTimeString('en-IN')} (${x.submit_reason})` : `${ago(x.frame_at)} · ${left(x.deadline_at)}` }),
       ])));
-      if (!rows.length) grid.append(el('p.muted', { text: data.rows.length ? 'No candidate matches.' : 'Nobody is writing this exam right now.' }));
+      if (!rows.length) grid.append(el('p.muted', { text: f === 'finished' ? 'Nobody finished in the last hour.' : writing ? 'No candidate matches.' : 'Nobody is writing this exam right now.' }));
       clear(pager).append(...(pages > 1 ? [
         el('button.btn.secondary.sm', { type: 'button', text: '← Previous', disabled: page === 0, onclick: () => { page--; render(); } }),
         el('span.small', { text: `Page ${page + 1} of ${pages}` }),
@@ -1355,8 +1360,26 @@ Columns needed: ${cols}` });
             el('ul.small', a.violation_log.map((v) => el('li', { text: fmtDate(v.at) + ' — ' + v.type })))]) : null,
         ]),
       ],
-      actions: [{ label: 'Print / Save as PDF', class: 'secondary', onClick: () => window.print() }, { label: 'Close' }],
+      actions: [
+        a.status === 'in_progress' ? { label: 'End exam now', class: 'danger', onClick: (close) => attemptAction(attemptId, 'submit', d.student.full_name, close) } : null,
+        { label: 'Retake (start again)', class: 'secondary', onClick: (close) => attemptAction(attemptId, 'reset', d.student.full_name, close) },
+        { label: 'Print / Save as PDF', class: 'secondary', onClick: () => window.print() }, { label: 'Close' },
+      ].filter(Boolean),
     });
+  }
+
+  // Invigilator / admin actions on one candidate's exam. Both are recorded with who did it.
+  async function attemptAction(attemptId, what, name, closeReport) {
+    const msg = what === 'submit'
+      ? `End ${name}'s exam now? The answers saved so far are submitted and marked. This cannot be undone.`
+      : `Let ${name} take the exam again from the start?\n\nEverything from this attempt (answers, time used, findings) is erased. The candidate logs in again and gets a new paper with the full time. Use this only when the candidate's computer or connection failed.`;
+    if (!(await confirmBox(what === 'submit' ? 'End exam' : 'Retake', msg, what === 'submit' ? 'End exam' : 'Yes, allow retake', 'danger'))) return;
+    await handle(async () => {
+      await api(`/api/admin/attempts/${attemptId}/${what}`, { method: 'POST', body: {} });
+      toast(what === 'submit' ? `${name}'s exam was ended.` : `${name} can now log in again and start afresh.`, 'success');
+      closeReport();
+      if (watchReload && location.hash.startsWith('#/watch')) watchReload(); else route();
+    })();
   }
 
   async function answerSheet(attemptId) {

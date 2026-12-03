@@ -55,12 +55,31 @@ router.get('/me', (req, res) => res.json({ username: req.admin.username, role: r
 const PROCTOR_ROUTES = [
   ['GET', /^\/watch\/exams$/], ['GET', /^\/tests\/\d+\/watch$/], ['GET', /^\/attempts\/\d+\/live\.jpg$/],
   ['GET', /^\/attempts\/\d+\/proctor$/], ['GET', /^\/proctor\/file\/\d+$/], ['GET', /^\/students\/\d+\/photo$/],
-  ['POST', /^\/password$/],
+  ['POST', /^\/attempts\/\d+\/(reset|submit)$/], ['POST', /^\/password$/],
 ];
+// Invigilators work only on the Edmission exams: CRM exams and the spot-candidate exams.
+const INVIGILATED = "(t.registration_mode = 'crm' OR EXISTS (SELECT 1 FROM students sp WHERE sp.test_id = t.id AND sp.spot = 1))";
+const invigilated = (testId) => !!(testId && get(`SELECT 1 FROM tests t WHERE t.id = ? AND ${INVIGILATED}`, testId));
+function testOfPath(p) {
+  let m;
+  if ((m = p.match(/^\/tests\/(\d+)\//))) return Number(m[1]);
+  if ((m = p.match(/^\/attempts\/(\d+)\//))) return (get('SELECT test_id FROM attempts WHERE id = ?', Number(m[1])) || {}).test_id;
+  if ((m = p.match(/^\/proctor\/file\/(\d+)$/))) return (get('SELECT a.test_id FROM proctor_events e JOIN attempts a ON a.id = e.attempt_id WHERE e.id = ?', Number(m[1])) || {}).test_id;
+  if ((m = p.match(/^\/students\/(\d+)\//))) return (get('SELECT test_id FROM students WHERE id = ?', Number(m[1])) || {}).test_id;
+  return undefined;
+}
 router.use((req, res, next) => {
-  if (req.admin.role !== 'proctor' || PROCTOR_ROUTES.some(([m, re]) => m === req.method && re.test(req.path))) return next();
-  fail(403, 'Invigilator accounts can only watch candidates.');
+  if (req.admin.role !== 'proctor') return next();
+  if (!PROCTOR_ROUTES.some(([m, re]) => m === req.method && re.test(req.path))) fail(403, 'Invigilator accounts can only watch candidates.');
+  const tid = testOfPath(req.path);
+  if (tid !== undefined && !invigilated(tid)) fail(403, 'Invigilators can watch only the Edmission online exams.');
+  next();
 });
+const logAction = (req, action, a, detail = '') => {
+  const s = get('SELECT full_name FROM students WHERE id = ?', a.student_id) || {};
+  run('INSERT INTO admin_actions (at, admin, action, test_id, student_id, student_name, detail) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    new Date().toISOString(), req.admin.username, action, a.test_id, a.student_id, s.full_name || '', String(detail || '').slice(0, 300));
+};
 
 router.post('/password', async (req, res) => {
   const current = v.str(req.body.current, 'Current password', { max: 200 });
@@ -752,7 +771,7 @@ router.get('/tests/:id/students', (req, res) => {
   const t = loadTest(req.params.id);
   finalizeExpired(t.id);
   res.json(all(`SELECT s.id, s.full_name, s.address, s.email, s.mobile, s.parent_mobile, s.created_at, s.reg_ip, s.listed,
-      s.crm_id, s.application_no, s.hall_ticket_no, s.taxonomy, s.payment_at, s.revoked, s.face_status, s.face_tries, s.photo_file IS NOT NULL AS has_photo, s.face_file IS NOT NULL AS has_face_photo,
+      s.crm_id, s.application_no, s.hall_ticket_no, s.spot, s.taxonomy, s.payment_at, s.revoked, s.face_status, s.face_tries, s.photo_file IS NOT NULL AS has_photo, s.face_file IS NOT NULL AS has_face_photo,
       a.id AS attempt_id, a.status AS attempt_status, a.started_at, a.submitted_at, a.score, a.violations, a.camera
     FROM students s LEFT JOIN attempts a ON a.student_id = s.id WHERE s.test_id = ? ORDER BY s.id DESC`, t.id));
 });
@@ -765,13 +784,16 @@ router.delete('/students/:id', (req, res) => {
 // Lets a candidate retake (e.g. after a genuine technical failure). Previous answers are discarded.
 router.post('/attempts/:id/reset', (req, res) => {
   const a = get('SELECT * FROM attempts WHERE id = ?', v.int(req.params.id, 'id', { min: 1 })) || fail(404, 'Attempt not found');
+  logAction(req, 'retake', a, `was ${a.status}${a.submit_reason ? ` (${a.submit_reason})` : ''}${req.body && req.body.reason ? `: ${req.body.reason}` : ''}`);
   run('DELETE FROM attempts WHERE id = ?', a.id);
   run('UPDATE students SET session_id = NULL WHERE id = ?', a.student_id);
   res.json({ ok: true });
 });
 
 router.post('/attempts/:id/submit', (req, res) => {
-  finalize(v.int(req.params.id, 'id', { min: 1 }), 'admin_forced');
+  const a = get('SELECT * FROM attempts WHERE id = ?', v.int(req.params.id, 'id', { min: 1 })) || fail(404, 'Attempt not found');
+  if (a.status !== 'submitted') logAction(req, 'end_exam', a, req.body && req.body.reason);
+  finalize(a.id, 'admin_forced');
   res.json({ ok: true });
 });
 
@@ -960,21 +982,25 @@ router.get('/watch/exams', (req, res) => {
   res.json(all(`SELECT t.id, t.name, t.exam_code, t.start_at, t.end_at, t.proctor_mode,
       (SELECT COUNT(*) FROM attempts a WHERE a.test_id = t.id AND a.status = 'in_progress' AND a.deadline_at > ?) AS writing,
       (SELECT COUNT(*) FROM attempts a WHERE a.test_id = t.id AND a.status = 'submitted') AS submitted
-    FROM tests t WHERE t.status = 'live' AND t.hidden = 0 AND t.proctor_mode IN ('ai', 'browser') ORDER BY t.exam_code, t.id`, now)
+    FROM tests t WHERE t.status = 'live' AND t.hidden = 0 AND t.proctor_mode IN ('ai', 'browser')${req.admin.role === 'proctor' ? ` AND ${INVIGILATED}` : ''}
+    ORDER BY t.exam_code, t.id`, now)
     .filter((t) => testWindowState(t) !== 'ended'));
 });
 // Candidates writing one exam now, newest camera frame time, findings so far.
 router.get('/tests/:id/watch', (req, res) => {
   const t = loadTest(req.params.id);
   finalizeExpired(t.id);
-  const rows = all(`SELECT a.*, s.full_name, s.email, s.mobile, s.application_no, s.hall_ticket_no FROM attempts a JOIN students s ON s.id = a.student_id
-    WHERE a.test_id = ? AND a.status = 'in_progress' AND a.deadline_at > ? ORDER BY a.proctor_high DESC, a.proctor_flags DESC, s.full_name`, t.id, new Date().toISOString())
+  // Writing now, plus those who finished in the last hour (so an invigilator can still give a retake).
+  const rows = all(`SELECT a.*, s.full_name, s.email, s.mobile, s.application_no, s.hall_ticket_no, s.spot FROM attempts a JOIN students s ON s.id = a.student_id
+    WHERE a.test_id = ? AND ((a.status = 'in_progress' AND a.deadline_at > ?) OR (a.status = 'submitted' AND a.submitted_at > ?))
+    ORDER BY a.proctor_high DESC, a.proctor_flags DESC, s.full_name`, t.id, new Date().toISOString(), new Date(Date.now() - 3600e3).toISOString())
     .map((a) => {
       const f = proctor.latest(a.id);
       return {
         attempt_id: a.id, student_id: a.student_id, full_name: a.full_name, contact: shownEmail(a.email) || a.mobile,
         application_no: a.application_no || (String(a.email).startsWith('app:') ? a.email.slice(4) : null), hall_ticket_no: a.hall_ticket_no,
-        started_at: a.started_at, deadline_at: a.deadline_at, camera: a.camera, violations: a.violations,
+        started_at: a.started_at, deadline_at: a.deadline_at, camera: a.camera, violations: a.violations, spot: !!a.spot,
+        status: a.status, submitted_at: a.submitted_at, submit_reason: a.submit_reason,
         flags: a.proctor_flags, high: a.proctor_high, risk: proctor.risk(a), frame_at: f ? new Date(f.at).toISOString() : null,
       };
     });
