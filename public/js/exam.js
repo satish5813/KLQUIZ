@@ -160,7 +160,8 @@
     clear($('#eTitle')).append(`${t.exam_code} · ${t.name}`, el('small', { text: `${S.sections.reduce((a, s) => a + s.questions.length, 0)} questions` }));
     clear($('#eCand')).append(...[el('b', { text: S.info.student.full_name }), S.info.student.email && el('br'), S.info.student.email].filter(Boolean));
     const wm = $('#wm');
-    const mark = [S.info.student.email, S.info.student.mobile].filter(Boolean).join(' · ') || S.info.student.full_name;
+    // Watermark: the exam name only (no candidate name, email or mobile on screen).
+    const mark = t.name || t.exam_code;
     for (let i = 0; i < 40; i++) wm.appendChild(el('span', { text: mark }));
     S.started = true;
     buildTabs();
