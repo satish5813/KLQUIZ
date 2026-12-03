@@ -772,8 +772,107 @@ router.get('/tests/:id/students', (req, res) => {
   finalizeExpired(t.id);
   res.json(all(`SELECT s.id, s.full_name, s.address, s.email, s.mobile, s.parent_mobile, s.created_at, s.reg_ip, s.listed,
       s.crm_id, s.application_no, s.hall_ticket_no, s.spot, s.taxonomy, s.payment_at, s.revoked, s.face_status, s.face_tries, s.photo_file IS NOT NULL AS has_photo, s.face_file IS NOT NULL AS has_face_photo,
-      a.id AS attempt_id, a.status AS attempt_status, a.started_at, a.submitted_at, a.score, a.violations, a.camera
+      a.id AS attempt_id, a.status AS attempt_status, a.started_at, a.submitted_at, a.score, a.violations, a.camera,
+      (SELECT COUNT(*) FROM admin_actions x WHERE x.student_id = s.id AND x.action = 'retake') AS retakes
     FROM students s LEFT JOIN attempts a ON a.student_id = s.id WHERE s.test_id = ? ORDER BY s.id DESC`, t.id));
+});
+
+// Live counts for the test's Dashboard tab: on the list, registered, started, writing now, submitted, with / without
+// the camera, retakes given, and the spot hall tickets (issued, used, still free). Each uploaded list is counted on its own.
+const SPOT_NAME = 'Spot candidate';
+router.get('/tests/:id/dashboard', (req, res) => {
+  const t = loadTest(req.params.id);
+  finalizeExpired(t.id);
+  const now = new Date().toISOString();
+  const counts = (spot) => {
+    const r = get(`SELECT COUNT(*) total, COALESCE(SUM(s.listed = 1), 0) on_list, COALESCE(SUM(s.reg_ip IS NOT NULL), 0) registered,
+        COALESCE(SUM(a.id IS NOT NULL), 0) started, COALESCE(SUM(a.status = 'in_progress' AND a.deadline_at > ?), 0) writing,
+        COALESCE(SUM(a.status = 'submitted'), 0) submitted,
+        COALESCE(SUM(a.id IS NOT NULL AND a.camera IS NULL), 0) cam_on, COALESCE(SUM(a.camera = 'none'), 0) cam_none, COALESCE(SUM(a.camera = 'lost'), 0) cam_lost,
+        COALESCE(SUM(a.status = 'in_progress' AND a.deadline_at > ? AND a.camera IS NULL), 0) writing_cam_on,
+        COALESCE(SUM(a.status = 'in_progress' AND a.deadline_at > ? AND a.camera IS NOT NULL), 0) writing_cam_off
+      FROM students s LEFT JOIN attempts a ON a.student_id = s.id WHERE s.test_id = ? AND s.revoked = 0 AND s.spot = ?`, now, now, now, t.id, spot ? 1 : 0);
+    return { ...r, not_registered: r.total - r.registered, registered_not_started: r.registered - r.started };
+  };
+  // Uploaded lists: rows of one upload share (nearly) the same created_at; uploads more than 10 minutes apart are separate.
+  const batches = [];
+  for (const g of all(`SELECT substr(s.created_at, 1, 16) m, COUNT(*) n, COALESCE(SUM(s.reg_ip IS NOT NULL), 0) registered,
+      COALESCE(SUM(a.id IS NOT NULL), 0) started, COALESCE(SUM(a.status = 'in_progress' AND a.deadline_at > ?), 0) writing,
+      COALESCE(SUM(a.status = 'submitted'), 0) submitted
+    FROM students s LEFT JOIN attempts a ON a.student_id = s.id WHERE s.test_id = ? AND s.listed = 1 AND s.spot = 0 AND s.revoked = 0
+    GROUP BY m ORDER BY m`, now, t.id)) {
+    const at = `${g.m.replace(' ', 'T')}:00.000Z`;
+    const last = batches[batches.length - 1];
+    if (last && Date.parse(at) - Date.parse(last.last_at) <= 10 * 60000) {
+      for (const k of ['n', 'registered', 'started', 'writing', 'submitted']) last[k] += g[k];
+      last.last_at = at;
+    } else batches.push({ uploaded_at: at, last_at: at, n: g.n, registered: g.registered, started: g.started, writing: g.writing, submitted: g.submitted });
+  }
+  const direct = get(`SELECT COUNT(*) n, COALESCE(SUM(a.id IS NOT NULL), 0) started, COALESCE(SUM(a.status = 'submitted'), 0) submitted
+    FROM students s LEFT JOIN attempts a ON a.student_id = s.id WHERE s.test_id = ? AND s.listed = 0 AND s.spot = 0 AND s.revoked = 0`, t.id);
+  const actions = all('SELECT at, admin, action, student_name, detail FROM admin_actions WHERE test_id = ? ORDER BY id DESC LIMIT 100', t.id);
+  res.json({
+    now, test: { id: t.id, name: t.name, status: t.status, start_at: t.start_at, end_at: t.end_at, proctor_mode: t.proctor_mode, registration_mode: t.registration_mode },
+    window: testWindowState(t),
+    students: counts(false), spot: counts(true),
+    spot_free: get('SELECT COUNT(*) n FROM students WHERE test_id = ? AND spot = 1 AND revoked = 0 AND reg_ip IS NULL', t.id).n,
+    revoked: get('SELECT COUNT(*) n FROM students WHERE test_id = ? AND revoked = 1', t.id).n,
+    batches, direct,
+    retakes: get("SELECT COUNT(*) n FROM admin_actions WHERE test_id = ? AND action = 'retake'", t.id).n,
+    ended_by_staff: get("SELECT COUNT(*) n FROM admin_actions WHERE test_id = ? AND action = 'end_exam'", t.id).n,
+    actions,
+  });
+});
+
+// Spot hall tickets come from the admissions office as an Excel sheet (APPL NO, HT NO; other columns are ignored).
+// Each becomes a listed candidate named "Spot candidate" (spot = 1) who takes the name typed at registration, and the
+// application number goes on the allowed list. Numbers already in this exam are skipped, so uploading again is safe.
+router.post('/tests/:id/spot/import', (req, res) => {
+  const t = loadTest(req.params.id);
+  if (t.registration_mode !== 'hallticket') fail(400, 'Spot hall tickets are for exams that register with application + hall ticket numbers');
+  const { idx, rows } = parseStudentList(req.body || {});
+  if (idx.application_no === undefined || idx.hall_ticket_no === undefined) fail(400, 'The header row needs an application number column (e.g. "APPL NO") and a hall ticket column (e.g. "HT NO")');
+  if (rows.length > 5000) fail(400, 'Upload at most 5,000 spot hall tickets at a time');
+  const cell = (r, k) => String(r.c[idx[k]] ?? '').replace(/\s+/g, '').toUpperCase();
+  let added = 0;
+  const skipped = [];
+  tx(() => {
+    const cur = get('SELECT app_allowlist FROM tests WHERE id = ?', t.id).app_allowlist;
+    const list = cur ? cur.split('\n') : [];
+    const have = new Set(list);
+    const seen = new Set();
+    for (const r of rows) {
+      const app = cell(r, 'application_no');
+      const ht = cell(r, 'hall_ticket_no');
+      if (!app && !ht) continue; // blank line
+      const why = !APP_NO_RE.test(app) ? `application number "${app.slice(0, 30)}" is not valid`
+        : !APP_NO_RE.test(ht) ? `hall ticket number "${ht.slice(0, 30)}" is not valid`
+          : seen.has(app) ? 'appears twice in the file'
+            : get('SELECT 1 FROM students WHERE test_id = ? AND application_no = ?', t.id, app) ? 'already in this exam'
+              : get('SELECT 1 FROM students WHERE test_id = ? AND hall_ticket_no = ?', t.id, ht) ? `hall ticket ${ht} is already used in this exam` : null;
+      seen.add(app);
+      if (why) { skipped.push({ line: r.line, key: app, reason: why }); continue; }
+      run(`INSERT INTO students (test_id, full_name, address, email, mobile, parent_mobile, application_no, hall_ticket_no, reg_ip, listed, spot)
+           VALUES (?, ?, '', ?, '', '', ?, ?, NULL, 1, 1)`, t.id, SPOT_NAME, `list:${app}`, app, ht);
+      // An empty allowed list lets every number in, so it is only extended when the exam already uses one.
+      if (list.length && !have.has(app)) { list.push(app); have.add(app); }
+      added++;
+    }
+    if (added && list.length) run('UPDATE tests SET app_allowlist = ? WHERE id = ?', list.join('\n'), t.id);
+  });
+  res.json({ added, skipped: skipped.slice(0, 200), skipped_count: skipped.length, rows: rows.length,
+    free: get('SELECT COUNT(*) n FROM students WHERE test_id = ? AND spot = 1 AND revoked = 0 AND reg_ip IS NULL', t.id).n });
+});
+
+// Spot hall tickets for printing: ?free=1 lists only those not used yet.
+router.get('/tests/:id/spot.csv', (req, res) => {
+  const t = loadTest(req.params.id);
+  const free = req.query.free === '1';
+  const rows = all(`SELECT s.*, a.status AS attempt_status, a.camera FROM students s LEFT JOIN attempts a ON a.student_id = s.id
+      WHERE s.test_id = ? AND s.spot = 1${free ? ' AND s.reg_ip IS NULL' : ''} ORDER BY s.application_no`, t.id)
+    .map((s, i) => [i + 1, s.application_no || '', s.hall_ticket_no || '', s.reg_ip ? s.full_name : '', s.reg_ip ? shownEmail(s.email) : '', s.reg_ip ? s.mobile : '',
+      !s.reg_ip ? 'not used' : s.attempt_status || 'registered, not started', s.attempt_status ? (s.camera === 'none' ? 'no camera' : s.camera === 'lost' ? 'camera lost' : 'camera') : '']);
+  sendCsv(res, `${t.exam_code}_${t.name}_spot${free ? '_free' : ''}.csv`, ['S.No', 'Application No', 'Hall Ticket No', 'Name', 'Email', 'Mobile', 'Status', 'Camera'], rows);
 });
 
 router.delete('/students/:id', (req, res) => {

@@ -395,10 +395,15 @@
   }
 
   // ---------------- test detail ----------------
-  const TABS = [['setup', 'Setup & Syllabus'], ['bank', 'Question Bank'], ['paper', 'Question Paper'], ['access', 'Pass Key & Go Live'], ['students', 'Students'], ['results', 'Results & Ranking'], ['proctoring', 'AI Proctoring']];
+  const TABS = [['dashboard', 'Dashboard'], ['setup', 'Setup & Syllabus'], ['bank', 'Question Bank'], ['paper', 'Question Paper'], ['access', 'Pass Key & Go Live'], ['students', 'Students'], ['spot', 'Spot admissions'], ['results', 'Results & Ranking'], ['proctoring', 'AI Proctoring']];
+  // Spot hall tickets exist only for exams that register with application + hall ticket numbers.
+  const hasSpot = (t) => t.registration_mode === 'hallticket';
 
-  async function testDetail(id, tab = 'setup') {
+  async function testDetail(id, tab) {
     const t = await api(`/api/admin/tests/${id}`);
+    // A draft opens on its setup; a live or closed exam opens on its live counts.
+    if (!tab) tab = t.status === 'draft' ? 'setup' : 'dashboard';
+    if (tab === 'spot' && !hasSpot(t)) tab = 'students';
     const body = el('div');
     const actions = [];
     if (t.status === 'draft') actions.push(el('a.btn.green', { href: `#/test/${id}/access`, text: 'Go live →' }));
@@ -406,11 +411,11 @@
     if (t.status === 'closed') actions.push(el('button.btn.secondary', { type: 'button', text: 'Reopen as draft', onclick: () => setStatus(t, 'draft') }));
     clear(view).append(
       pageHead(t.name, `${t.exam_code} · ${t.description}`, [badge(t.status), ...actions]),
-      el('nav.tabs', TABS.map(([k, label]) => el(`a${k === tab ? '.active' : ''}`, { href: `#/test/${id}/${k}`, text: label }))),
+      el('nav.tabs', TABS.filter(([k]) => k !== 'spot' || hasSpot(t)).map(([k, label]) => el(`a${k === tab ? '.active' : ''}`, { href: `#/test/${id}/${k}`, text: label }))),
       body,
     );
-    if (t.locked) body.appendChild(el('div.alert.warn', { text: 'Candidates have started this test. The question paper, sections and marking scheme are locked.' }));
-    const tabs = { setup: tabSetup, bank: tabBank, paper: tabPaper, access: tabAccess, students: tabStudents, results: tabResults, proctoring: tabProctoring };
+    if (t.locked && tab !== 'dashboard') body.appendChild(el('div.alert.warn', { text: 'Candidates have started this test. The question paper, sections and marking scheme are locked.' }));
+    const tabs = { dashboard: tabDashboard, setup: tabSetup, bank: tabBank, paper: tabPaper, access: tabAccess, students: tabStudents, spot: tabSpot, results: tabResults, proctoring: tabProctoring };
     await (tabs[tab] || tabSetup)(t, body);
   }
 
@@ -1043,8 +1048,24 @@ Columns needed: ${cols}` });
     ]);
   }
 
+  const retakeBadge = (s) => (s.retakes ? el('span.badge.pending', { text: `RETAKE ×${s.retakes}`, style: 'margin-left:4px' }) : null);
+  const statusCell = (s) => (s.attempt_status ? [badge(s.attempt_status), s.camera ? el('span.badge.pending', { text: s.camera === 'none' ? 'NO CAMERA' : 'CAMERA LOST', style: 'margin-left:4px' }) : '', retakeBadge(s)]
+    : s.listed && !s.reg_ip ? [el('span.badge.pending', { text: 'ON LIST · NOT REGISTERED' }), retakeBadge(s)] : [el('span.badge', { text: 'NOT STARTED' }), retakeBadge(s)]);
+  const attemptButtons = (s) => [
+    s.attempt_status === 'in_progress' ? el('button.btn.secondary.sm', { type: 'button', text: 'Force submit', onclick: handle(async () => {
+      if (!(await confirmBox('Force submit', `Submit ${s.full_name}'s exam now?`, 'Submit'))) return;
+      await api(`/api/admin/attempts/${s.attempt_id}/submit`, { method: 'POST' }); route();
+    }) }) : null,
+    s.attempt_id ? el('button.btn.secondary.sm', { type: 'button', text: 'Allow retake', onclick: handle(async () => {
+      if (!(await confirmBox('Allow retake', `Delete ${s.full_name}'s attempt and answers so they can start again?`, 'Reset', 'danger'))) return;
+      await api(`/api/admin/attempts/${s.attempt_id}/reset`, { method: 'POST' }); route();
+    }) }) : null,
+  ];
+
   async function tabStudents(t, body) {
-    const rows = await api(`/api/admin/tests/${t.id}/students`);
+    // Spot hall tickets have their own tab, so this list is the original (uploaded / registered) candidates only.
+    const all = await api(`/api/admin/tests/${t.id}/students`);
+    const rows = hasSpot(t) ? all.filter((s) => !s.spot) : all;
     const filter = el('input', { type: 'search', placeholder: 'Search by application no., hall ticket no., name, email or mobile…' });
     const tbody = el('tbody');
     const render = () => {
@@ -1058,19 +1079,12 @@ Columns needed: ${cols}` });
           s.has_face_photo ? el('a', { href: `/api/admin/students/${s.id}/photo?live=1`, target: '_blank', rel: 'noopener', text: 'live photo' }) : null,
         ])] : s.hall_ticket_no ? [el('div', { text: `App No ${s.application_no} · Hall Ticket ${s.hall_ticket_no}` }), el('div.small', { text: s.email.startsWith('list:') ? 'email and mobile given at registration' : `${s.email} · 📱 ${s.mobile}` })]
           : appNo(s.email) ? el('div', { text: `Application No ${appNo(s.email)}` }) : isNameOnly(s.email) ? el('span.muted', { text: 'name only (trial)' }) : [el('div', { text: s.email }), el('div.small', { text: `📱 ${s.mobile} · Parent ${s.parent_mobile}` })]),
-        el('td', s.attempt_status ? [badge(s.attempt_status), s.camera ? el('span.badge.pending', { text: s.camera === 'none' ? 'NO CAMERA' : 'CAMERA LOST', style: 'margin-left:4px' }) : ''] : s.listed && !s.reg_ip ? el('span.badge.pending', { text: 'ON LIST · NOT REGISTERED' }) : el('span.badge', { text: 'NOT STARTED' })),
+        el('td', statusCell(s)),
         el('td', { text: s.score ?? '—' }),
         el('td', { text: s.violations ?? '—' }),
         el('td.small', { text: fmtDate(s.created_at) }),
         el('td', el('div.row', [
-          s.attempt_status === 'in_progress' ? el('button.btn.secondary.sm', { type: 'button', text: 'Force submit', onclick: handle(async () => {
-            if (!(await confirmBox('Force submit', `Submit ${s.full_name}'s exam now?`, 'Submit'))) return;
-            await api(`/api/admin/attempts/${s.attempt_id}/submit`, { method: 'POST' }); route();
-          }) }) : null,
-          s.attempt_id ? el('button.btn.secondary.sm', { type: 'button', text: 'Allow retake', onclick: handle(async () => {
-            if (!(await confirmBox('Allow retake', `Delete ${s.full_name}'s attempt and answers so they can start again?`, 'Reset', 'danger'))) return;
-            await api(`/api/admin/attempts/${s.attempt_id}/reset`, { method: 'POST' }); route();
-          }) }) : null,
+          ...attemptButtons(s),
           el('button.btn.danger.sm', { type: 'button', text: 'Delete', onclick: handle(async () => {
             if (!(await confirmBox('Delete student', `Delete ${s.full_name} and any attempt?`, 'Delete', 'danger'))) return;
             await api(`/api/admin/students/${s.id}`, { method: 'DELETE' }); route();
@@ -1081,15 +1095,145 @@ Columns needed: ${cols}` });
     filter.addEventListener('input', render);
     render();
     if (['application', 'hallticket', 'contact', 'full'].includes(t.registration_mode)) body.append(uploadListCard(t, rows));
-    if (['application', 'hallticket'].includes(t.registration_mode)) body.append(spotAllowCard(t));
+    if (t.registration_mode === 'application') body.append(spotAllowCard(t));
+    if (hasSpot(t)) body.append(el('div.alert', [el('span', { text: `Spot hall tickets (${all.length - rows.length}) are listed on the ` }), el('a', { href: `#/test/${t.id}/spot`, text: 'Spot admissions' }), el('span', { text: ' tab.' })]));
     body.append(el('div.card', [
-      el('div.card-title', [el('h3', { text: `Registered students (${rows.length})` }), el('div.row', [
+      el('div.card-title', [el('h3', { text: `${hasSpot(t) ? 'Students (original list)' : 'Registered students'} (${rows.length})` }), el('div.row', [
         el('button.btn.secondary.sm', { type: 'button', text: '⟳ Refresh', onclick: route }),
         el('a.btn.secondary.sm', { href: `/api/admin/tests/${t.id}/students.csv`, text: '⬇ Export CSV' }),
       ])]),
       el('div.mb', filter),
       el('div.table-wrap', el('table.table', [el('thead', el('tr', ['#', 'Name & address', 'Contact', 'Status', 'Score', 'Violations', 'Registered', ''].map((h) => el('th', { text: h })))), tbody])),
     ]));
+  }
+
+  // ----- dashboard: live counts (refreshes every 15 seconds while open) -----
+  async function tabDashboard(t, body) {
+    const box = el('div');
+    const stamp = el('span.small.muted');
+    body.append(el('div.card-title', [el('h3', { text: 'Live counts' }), el('div.row', [stamp, el('button.btn.secondary.sm', { type: 'button', text: '⟳ Refresh', onclick: () => load() })])]), box);
+    const table = (head, rows) => el('div.table-wrap', el('table.table', [el('thead', el('tr', head.map((h) => el('th', { text: h })))), el('tbody', rows.map((r) => el('tr', r.map((c) => el('td', typeof c === 'object' && c ? c : { text: c ?? '—' })))))]));
+    const load = handle(async () => {
+      const d = await api(`/api/admin/tests/${t.id}/dashboard`);
+      if (!location.hash.startsWith(`#/test/${t.id}`) || !document.body.contains(box)) return;
+      const s = d.students, p = d.spot, ai = d.test.proctor_mode === 'ai';
+      const spotOn = hasSpot(t) || p.total > 0;
+      const tot = (k) => s[k] + p[k];
+      stamp.textContent = `Updated ${fmtDate(d.now)}`;
+      clear(box).append(
+        el('div.stat-grid', [
+          stat(tot('writing'), 'Writing now', 'red'),
+          stat(tot('registered'), 'Registered', ''),
+          stat(tot('started'), 'Wrote the exam (started)', ''),
+          stat(tot('submitted'), 'Submitted', 'green'),
+          stat(tot('registered_not_started'), 'Registered, not started', 'amber'),
+          stat(d.retakes, 'Retakes given', 'amber'),
+          ...(spotOn ? [stat(`${p.registered} / ${p.total}`, 'Spot hall tickets used', ''), stat(d.spot_free, 'Spot hall tickets free', 'green')] : []),
+        ]),
+        el('div.card.mt', [
+          el('h3', { text: 'Registered and written' }),
+          table(['', 'Total', 'On the list', 'Registered', 'Not registered', 'Started', 'Writing now', 'Submitted'], [
+            [el('b', { text: hasSpot(t) ? 'Original candidates' : 'Candidates' }), s.total, s.on_list, s.registered, s.not_registered, s.started, s.writing, s.submitted],
+            ...(spotOn ? [[el('b', { text: 'Spot admissions' }), p.total, '—', p.registered, `${p.not_registered} free`, p.started, p.writing, p.submitted]] : []),
+            [el('b', { text: 'Total' }), tot('total'), s.on_list, tot('registered'), s.not_registered + p.not_registered, tot('started'), tot('writing'), tot('submitted')],
+          ]),
+          d.revoked ? el('p.small.muted', { text: `${d.revoked} candidate(s) withdrawn by the CRM are not counted.` }) : null,
+        ]),
+        ai ? el('div.card.mt', [
+          el('h3', { text: 'Camera (AI proctoring)' }),
+          table(['', hasSpot(t) ? 'Original' : 'Candidates', ...(spotOn ? ['Spot', 'Total'] : [])],
+            [['With camera', 'cam_on'], ['No camera', 'cam_none'], ['Camera stopped during the exam', 'cam_lost']]
+              .map(([label, k]) => [el('b', { text: label }), s[k], ...(spotOn ? [p[k], s[k] + p[k]] : [])])),
+          el('p.small', { text: `Writing now: ${s.writing_cam_on + p.writing_cam_on} with camera, ${s.writing_cam_off + p.writing_cam_off} without camera.` }),
+          el('p.small.muted', { text: 'Counted over everyone who started. "No camera" wrote without camera proctoring from the start; "camera stopped" started on camera and finished without it.' }),
+        ]) : null,
+        d.batches.length ? el('div.card.mt', [
+          el('h3', { text: 'Uploaded lists' }),
+          table(['Uploaded', 'Candidates', 'Registered', 'Not registered', 'Started', 'Writing now', 'Submitted'], [
+            ...d.batches.map((b) => [fmtDate(b.uploaded_at), b.n, b.registered, b.n - b.registered, b.started, b.writing, b.submitted]),
+            ...(d.direct.n ? [['Registered without a list', d.direct.n, d.direct.n, 0, d.direct.started, '—', d.direct.submitted]] : []),
+          ]),
+          el('p.small.muted', { text: 'Each upload is counted on its own, so a day\'s list shows how many of that list registered and wrote the exam.' }),
+        ]) : null,
+        el('div.card.mt', [
+          el('div.card-title', [el('h3', { text: `Retakes and exams ended by staff (${d.retakes + d.ended_by_staff})` })]),
+          d.actions.length ? table(['When', 'Action', 'Candidate', 'By', 'Note'], d.actions.map((a) => [fmtDate(a.at), a.action === 'retake' ? 'Retake given' : 'Exam ended', a.student_name, a.admin, a.detail]))
+            : el('p.muted', { text: 'No retakes given for this exam.' }),
+        ]),
+      );
+    });
+    await load();
+    clearInterval(watchTimer);
+    watchTimer = setInterval(load, 15000);
+  }
+
+  // ----- spot admissions: the spot hall tickets, kept apart from the original list -----
+  async function tabSpot(t, body) {
+    // Used tickets first (newest registration on top), then the free ones in number order.
+    const rows = (await api(`/api/admin/tests/${t.id}/students`)).filter((s) => s.spot)
+      .sort((a, b) => (!!b.reg_ip - !!a.reg_ip) || (a.reg_ip ? b.id - a.id : String(a.application_no).localeCompare(String(b.application_no), 'en', { numeric: true })));
+    const used = rows.filter((s) => s.reg_ip);
+    const fileIn = el('input', { type: 'file', accept: '.xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv' });
+    const out = el('div.small.mt');
+    const toB64 = (f) => new Promise((ok, bad) => { const rd = new FileReader(); rd.onload = () => ok(String(rd.result).split(',')[1] || ''); rd.onerror = bad; rd.readAsDataURL(f); });
+    const upBtn = el('button.btn', { type: 'button', text: '⬆ Upload spot hall tickets', onclick: () => withBusy(upBtn, async () => {
+      try {
+        const f = fileIn.files && fileIn.files[0];
+        if (!f) throw new Error('Choose the Excel file of spot hall tickets first');
+        const r = await api(`/api/admin/tests/${t.id}/spot/import`, { method: 'POST', body: { file: await toB64(f), filename: f.name } });
+        fileIn.value = '';
+        clear(out).append(el(`div.alert.${r.skipped_count ? 'warn' : 'success'}`, [
+          el('div', { text: `✔ ${r.added} spot hall tickets added, ${r.skipped_count} not taken (of ${r.rows} rows). ${r.free} spot hall tickets are free now.` }),
+          ...(r.skipped || []).slice(0, 20).map((x) => el('div', { text: `Row ${x.line} ${x.key || ''}: ${x.reason}` })),
+        ]));
+        toast(`${r.added} spot hall tickets added`, 'success');
+        if (r.added) setTimeout(route, 1500);
+      } catch (ex) { clear(out).append(el('div.alert.error', { text: ex.message })); }
+    }) });
+    const show = el('select', [['', 'All spot hall tickets'], ['used', 'Used (registered)'], ['free', 'Free (not used yet)'], ['writing', 'Writing now']].map(([v, l]) => el('option', { value: v, text: l })));
+    const filter = el('input', { type: 'search', placeholder: 'Search by application no., hall ticket no., name or mobile…' });
+    const tbody = el('tbody');
+    const count = el('span.small.muted');
+    const render = () => {
+      const q = filter.value.trim().toLowerCase();
+      const list = rows.filter((s) => (!show.value || (show.value === 'used' ? s.reg_ip : show.value === 'free' ? !s.reg_ip : s.attempt_status === 'in_progress'))
+        && (!q || `${s.application_no} ${s.hall_ticket_no} ${s.reg_ip ? `${s.full_name} ${s.email} ${s.mobile}` : ''}`.toLowerCase().includes(q)));
+      count.textContent = `${list.length} shown`;
+      // A long list of free tickets is shown in pages of 300 to keep the page quick; search finds any one.
+      clear(tbody).append(...list.slice(0, 300).map((s) => el('tr', [
+        el('td', [el('b', { text: s.application_no }), el('div.small.muted', { text: `HT ${s.hall_ticket_no || '—'}` })]),
+        el('td', s.reg_ip ? [el('b', { text: s.full_name }), el('div.small', { text: `${String(s.email).startsWith('list:') ? '' : s.email}${s.mobile ? ` · 📱 ${s.mobile}` : ''}` })] : el('span.muted', { text: 'not used yet' })),
+        el('td', s.reg_ip ? statusCell(s) : el('span.badge', { text: 'FREE' })),
+        el('td', { text: s.score ?? '—' }),
+        el('td', { text: s.violations ?? '—' }),
+        el('td', el('div.row', attemptButtons(s))),
+      ])), list.length > 300 ? el('tr', el('td', { colspan: 6, class: 'muted small', text: `… ${list.length - 300} more. Search or filter to find one.` })) : '');
+    };
+    show.addEventListener('change', render);
+    filter.addEventListener('input', render);
+    render();
+    body.append(
+      el('div.stat-grid', [
+        stat(rows.length, 'Spot hall tickets issued', ''), stat(used.length, 'Used (registered)', ''), stat(rows.length - used.length, 'Free', 'green'),
+        stat(rows.filter((s) => s.attempt_status === 'in_progress').length, 'Writing now', 'red'), stat(rows.filter((s) => s.attempt_status === 'submitted').length, 'Submitted', 'green'),
+      ]),
+      el('div.card.mt', [
+        el('div.card-title', [el('h3', { text: 'Upload spot hall tickets' }), el('div.row', [
+          el('a.btn.secondary.sm', { href: `/api/admin/tests/${t.id}/spot.csv?free=1`, text: '⬇ Free hall tickets (CSV)' }),
+        ])]),
+        el('p.small.muted', { text: 'Choose the Excel sheet from the admissions office with the columns APPL NO and HT NO (S.No and other columns are ignored). Each walk-in candidate gets one row: they register with that application number and hall ticket number, their own name, and the exam pass key. Numbers already in this exam are skipped, so uploading the same sheet again does no harm.' }),
+        el('div.row', [el('b.small', { text: 'Excel (.xlsx) or CSV file:' }), fileIn, upBtn]), out,
+      ]),
+      spotAllowCard(t),
+      el('div.card', [
+        el('div.card-title', [el('h3', { text: 'Spot hall tickets' }), el('div.row', [count,
+          el('button.btn.secondary.sm', { type: 'button', text: '⟳ Refresh', onclick: route }),
+          el('a.btn.secondary.sm', { href: `/api/admin/tests/${t.id}/spot.csv`, text: '⬇ Export CSV' }),
+        ])]),
+        el('div.row.mb', [show, el('div.grow', filter)]),
+        el('div.table-wrap', el('table.table', [el('thead', el('tr', ['Application / Hall ticket', 'Candidate', 'Status', 'Score', 'Violations', ''].map((h) => el('th', { text: h })))), tbody])),
+      ]),
+    );
   }
 
   // ----- results -----
