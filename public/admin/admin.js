@@ -395,7 +395,7 @@
   }
 
   // ---------------- test detail ----------------
-  const TABS = [['dashboard', 'Dashboard'], ['setup', 'Setup & Syllabus'], ['bank', 'Question Bank'], ['paper', 'Question Paper'], ['access', 'Pass Key & Go Live'], ['students', 'Students'], ['spot', 'Spot admissions'], ['results', 'Results & Ranking'], ['proctoring', 'AI Proctoring']];
+  const TABS = [['dashboard', 'Dashboard'], ['setup', 'Setup & Syllabus'], ['bank', 'Question Bank'], ['paper', 'Question Paper'], ['access', 'Pass Key & Go Live'], ['students', 'Students'], ['spot', 'Spot exam'], ['results', 'Results & Ranking'], ['proctoring', 'AI Proctoring']];
   // Spot hall tickets exist only for exams that register with application + hall ticket numbers.
   const hasSpot = (t) => t.registration_mode === 'hallticket';
 
@@ -1096,7 +1096,7 @@ Columns needed: ${cols}` });
     render();
     if (['application', 'hallticket', 'contact', 'full'].includes(t.registration_mode)) body.append(uploadListCard(t, rows));
     if (t.registration_mode === 'application') body.append(spotAllowCard(t));
-    if (hasSpot(t)) body.append(el('div.alert', [el('span', { text: `Spot hall tickets (${all.length - rows.length}) are listed on the ` }), el('a', { href: `#/test/${t.id}/spot`, text: 'Spot admissions' }), el('span', { text: ' tab.' })]));
+    if (hasSpot(t)) body.append(el('div.alert', [el('span', { text: `Spot hall tickets (${all.length - rows.length}) are listed on the ` }), el('a', { href: `#/test/${t.id}/spot`, text: 'Spot exam' }), el('span', { text: ' tab.' })]));
     body.append(el('div.card', [
       el('div.card-title', [el('h3', { text: `${hasSpot(t) ? 'Students (original list)' : 'Registered students'} (${rows.length})` }), el('div.row', [
         el('button.btn.secondary.sm', { type: 'button', text: '⟳ Refresh', onclick: route }),
@@ -1134,7 +1134,7 @@ Columns needed: ${cols}` });
           el('h3', { text: 'Registered and written' }),
           table(['', 'Total', 'On the list', 'Registered', 'Not registered', 'Started', 'Writing now', 'Submitted'], [
             [el('b', { text: hasSpot(t) ? 'Original candidates' : 'Candidates' }), s.total, s.on_list, s.registered, s.not_registered, s.started, s.writing, s.submitted],
-            ...(spotOn ? [[el('b', { text: 'Spot admissions' }), p.total, '—', p.registered, `${p.not_registered} free`, p.started, p.writing, p.submitted]] : []),
+            ...(spotOn ? [[el('b', { text: 'Spot exam' }), p.total, '—', p.registered, `${p.not_registered} free`, p.started, p.writing, p.submitted]] : []),
             [el('b', { text: 'Total' }), tot('total'), s.on_list, tot('registered'), s.not_registered + p.not_registered, tot('started'), tot('writing'), tot('submitted')],
           ]),
           d.revoked ? el('p.small.muted', { text: `${d.revoked} candidate(s) withdrawn by the CRM are not counted.` }) : null,
@@ -1167,7 +1167,7 @@ Columns needed: ${cols}` });
     watchTimer = setInterval(load, 15000);
   }
 
-  // ----- spot admissions: the spot hall tickets, kept apart from the original list -----
+  // ----- spot exam: the spot hall tickets, kept apart from the original list -----
   async function tabSpot(t, body) {
     // Used tickets first (newest registration on top), then the free ones in number order.
     const rows = (await api(`/api/admin/tests/${t.id}/students`)).filter((s) => s.spot)
