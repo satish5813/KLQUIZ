@@ -57,8 +57,8 @@ const PROCTOR_ROUTES = [
   ['GET', /^\/attempts\/\d+\/proctor$/], ['GET', /^\/proctor\/file\/\d+$/], ['GET', /^\/students\/\d+\/photo$/],
   ['POST', /^\/attempts\/\d+\/(reset|submit)$/], ['POST', /^\/password$/],
 ];
-// Invigilators work only on the Edmission exams: CRM exams and the spot-candidate exams.
-const INVIGILATED = "(t.registration_mode = 'crm' OR EXISTS (SELECT 1 FROM students sp WHERE sp.test_id = t.id AND sp.spot = 1))";
+// Invigilators work only on the Edmission CRM exams (spot candidates write the campus exam with everyone else).
+const INVIGILATED = "(t.registration_mode = 'crm')";
 const invigilated = (testId) => !!(testId && get(`SELECT 1 FROM tests t WHERE t.id = ? AND ${INVIGILATED}`, testId));
 function testOfPath(p) {
   let m;
