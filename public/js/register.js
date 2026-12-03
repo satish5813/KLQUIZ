@@ -47,6 +47,9 @@
     $('#parent_mobile').closest('.field').classList.toggle('hidden', contact);
     $('#application_no').closest('.field').classList.toggle('hidden', !appNo && !hall);
     $('#hall_ticket_no').closest('.field').classList.toggle('hidden', !hall);
+    // Hall-ticket exams: the application and hall ticket numbers identify the candidate, so mobile is optional.
+    $('#mobile').required = !hall;
+    $('label[for=mobile]').textContent = hall ? 'Mobile number (optional)' : 'Mobile number';
     // Edmission CRM exams: applicants log in on the applicant page with a one-time code (no form here).
     const crm = t.registration_mode === 'crm';
     $('#full_name').closest('.field').classList.toggle('hidden', crm);
@@ -59,7 +62,7 @@
     }
     $('label[for=full_name]').textContent = nameOnly && !appNo ? 'Your full name' : 'Full name (as in 10th certificate)';
     $('#resumeHint').textContent = hall
-      ? 'Got disconnected? Enter the same application number, hall ticket number, email and mobile to continue your exam.'
+      ? 'Got disconnected? Enter the same application number, hall ticket number and email to continue your exam.'
       : appNo
       ? 'Got disconnected? Enter the same application number and name to continue your exam.'
       : nameOnly
@@ -93,7 +96,7 @@
     if (!contact && v('address').length < 5) return 'Enter your address';
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v('email'))) return 'Enter a valid email address';
     const m = /^(\+91)?[6-9]\d{9}$/;
-    if (!m.test(v('mobile'))) return 'Enter a valid 10-digit mobile number';
+    if (!(hall && !v('mobile')) && !m.test(v('mobile'))) return hall ? 'Enter a valid 10-digit mobile number, or leave it empty' : 'Enter a valid 10-digit mobile number';
     if (contact) return $('#agree').checked ? null : 'Please accept the declaration';
     if (!m.test(v('parent_mobile'))) return 'Enter a valid 10-digit parent mobile number';
     if (v('mobile').slice(-10) === v('parent_mobile').slice(-10)) return 'Parent mobile must be different from your mobile';

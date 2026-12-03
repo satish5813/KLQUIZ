@@ -113,7 +113,8 @@ router.post('/register', registerLimiter, (req, res) => {
       fail(403, 'This application number is not on the list for this exam. Please check the number, or contact your KL admissions manager.');
     }
     const email = v.email(b.email);
-    const mobile = v.mobile(b.mobile, 'Mobile number');
+    // Mobile is optional here: the application and hall ticket numbers identify the candidate.
+    const mobile = String(b.mobile || '').trim() ? v.mobile(b.mobile, 'Mobile number') : '';
     let student = get('SELECT * FROM students WHERE test_id = ? AND application_no = ?', test.id, appNo);
     const listedFirst = waitingFromList(student);
     const returning = !!student && !listedFirst;
@@ -130,9 +131,10 @@ router.post('/register', registerLimiter, (req, res) => {
       run('UPDATE students SET full_name = ?, email = ?, mobile = ?, hall_ticket_no = ?, reg_ip = ?, spot = MAX(spot, ?) WHERE id = ?', name, email, mobile, hallNo, req.ip, student.full_name === SPOT_NAME ? 1 : 0, student.id);
       student = get('SELECT * FROM students WHERE id = ?', student.id);
     } else if (student) {
-      if (student.email !== email || student.mobile !== mobile || student.hall_ticket_no !== hallNo) {
-        fail(409, 'This application number is already registered with a different email, mobile or hall ticket number. Enter the same details you used before.');
+      if (student.email !== email || student.hall_ticket_no !== hallNo) {
+        fail(409, 'This application number is already registered with a different email or hall ticket number. Enter the same details you used before.');
       }
+      if (mobile && mobile !== student.mobile) run('UPDATE students SET mobile = ? WHERE id = ?', mobile, student.id);
       const a = get('SELECT status FROM attempts WHERE student_id = ?', student.id);
       if (a && a.status === 'submitted') fail(409, 'You have already submitted this exam.');
     } else {
