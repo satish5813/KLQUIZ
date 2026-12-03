@@ -51,6 +51,7 @@ router.get('/tests', (req, res) => {
 
 // ---------- registration ----------
 // A candidate uploaded from the student list who has not registered yet.
+const SPOT_NAME = 'Spot candidate';
 const waitingFromList = (s) => !!(s && s.listed && !s.reg_ip && !get('SELECT 1 FROM attempts WHERE student_id = ?', s.id));
 
 router.post('/register', registerLimiter, (req, res) => {
@@ -124,7 +125,9 @@ router.post('/register', registerLimiter, (req, res) => {
       }
       if (get('SELECT 1 FROM students WHERE test_id = ? AND email = ? AND id <> ?', test.id, email, student.id)) fail(409, 'This email is already registered for this exam with another application number.');
       if (get('SELECT 1 FROM students WHERE test_id = ? AND hall_ticket_no = ? AND id <> ?', test.id, hallNo, student.id)) fail(409, 'This hall ticket number is already registered for this exam with another application number.');
-      run('UPDATE students SET email = ?, mobile = ?, hall_ticket_no = ?, reg_ip = ? WHERE id = ?', email, mobile, hallNo, req.ip, student.id);
+      // Spot numbers are issued before the candidate is known: they are listed as "Spot candidate" and take the name typed here.
+      const name = student.full_name === SPOT_NAME ? fullName : student.full_name;
+      run('UPDATE students SET full_name = ?, email = ?, mobile = ?, hall_ticket_no = ?, reg_ip = ? WHERE id = ?', name, email, mobile, hallNo, req.ip, student.id);
       student = get('SELECT * FROM students WHERE id = ?', student.id);
     } else if (student) {
       if (student.email !== email || student.mobile !== mobile || student.hall_ticket_no !== hallNo) {

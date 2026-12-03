@@ -90,6 +90,14 @@ let inFlight = 0;
 // Routine photos: one kept every 5 minutes per attempt, so the examiner can see the whole exam, not only incidents.
 const SNAPSHOT_MS = 5 * 60000;
 const lastSnapshot = new Map(); // attempt id -> time (ms)
+// The newest camera frame of each candidate (about once a minute), kept in memory for the invigilators' Live Watch.
+const latestFrame = new Map(); // attempt id -> { at, jpeg }
+function keepLatest(id, jpeg) {
+  latestFrame.delete(id);
+  latestFrame.set(id, { at: Date.now(), jpeg });
+  while (latestFrame.size > 4000) latestFrame.delete(latestFrame.keys().next().value);
+}
+const latest = (id) => latestFrame.get(id) || null;
 // Last Gemini failure (e.g. credits used up), shown to the admin; logged at most once a minute.
 const health = { lastError: null, lastErrorAt: 0, lastOkAt: 0, loggedAt: 0 };
 
@@ -181,6 +189,7 @@ async function checkFrame(attempt, jpeg, reason, mode = 'ai', lab = false) {
     addEvent(attempt, 'system', 'reference', '', saveFile(attempt, 'reference', 'jpg', jpeg));
     return { alerts: [] };
   }
+  keepLatest(attempt.id, jpeg);
   const trigger = BROWSER_KINDS.includes(reason) ? reason : null;
   // The browser already decided this moment is suspicious: keep the frame as evidence whatever Gemini says.
   const triggerFile = trigger ? saveFile(attempt, trigger, 'jpg', jpeg) : null;
@@ -244,4 +253,4 @@ function status() {
   return { failing, error: failing ? health.lastError : null, last_ok_at: health.lastOkAt ? new Date(health.lastOkAt).toISOString() : null };
 }
 
-module.exports = { status, KINDS, BROWSER_KINDS, MODEL, usdInr, checkFrame, saveAudio, addEvent, fileFor, risk, cost, askGemini, findings, saveFile };
+module.exports = { latest, status, KINDS, BROWSER_KINDS, MODEL, usdInr, checkFrame, saveAudio, addEvent, fileFor, risk, cost, askGemini, findings, saveFile };

@@ -169,6 +169,10 @@ if (!db.prepare('PRAGMA table_info(tests)').all().some((c) => c.name === 'procto
 // Camera optional: in an online-proctored exam, a candidate whose device has no working camera (or whose camera stops)
 // writes it as a normal exam instead of being stopped. attempts.camera records it: NULL = proctored with the camera,
 // 'none' = no camera from the start, 'lost' = the camera stopped during the exam.
+// role: 'admin' (full access) or 'proctor' (invigilator: may only watch candidates of live exams).
+if (!db.prepare('PRAGMA table_info(admins)').all().some((c) => c.name === 'role')) {
+  db.exec("ALTER TABLE admins ADD COLUMN role TEXT NOT NULL DEFAULT 'admin'; ALTER TABLE admins ADD COLUMN full_name TEXT NOT NULL DEFAULT '';");
+}
 // hidden: past exams the admin has tidied away from the Tests list (nothing is deleted; "Show hidden" brings them back).
 if (!db.prepare('PRAGMA table_info(tests)').all().some((c) => c.name === 'hidden')) {
   db.exec('ALTER TABLE tests ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0');

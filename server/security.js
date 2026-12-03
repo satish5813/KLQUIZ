@@ -64,7 +64,7 @@ function verify(token) {
 function requireAdmin(req, res, next) {
   const p = verify(req.cookies?.kl_admin);
   if (!p || p.role !== 'admin') return res.status(401).json({ error: 'Admin login required' });
-  const admin = get('SELECT id, username, token_version FROM admins WHERE id = ?', p.sub);
+  const admin = get('SELECT id, username, token_version, role, full_name FROM admins WHERE id = ?', p.sub);
   if (!admin || admin.token_version !== p.tv) return res.status(401).json({ error: 'Session expired' });
   req.admin = admin;
   next();

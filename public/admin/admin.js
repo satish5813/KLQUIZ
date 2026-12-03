@@ -6,7 +6,10 @@
   async function boot() {
     try {
       const me = await api('/api/admin/me');
-      $('#who').textContent = `Signed in as ${me.username}`;
+      isProctor = me.role === 'proctor';
+      $('#who').textContent = isProctor ? `Invigilator: ${me.full_name || me.username}` : `Signed in as ${me.username}`;
+      // Invigilators see only Live Watch.
+      if (isProctor) $('#sidebar').classList.add('proctor');
     } catch {
       location.href = '/admin/login.html';
       return;
@@ -26,6 +29,8 @@
     route();
   }
 
+  let isProctor = false;
+  let watchTimer = null;
   const handle = (fn) => async (...args) => {
     try { return await fn(...args); } catch (e) {
       if (e.status === 401) { location.href = '/admin/login.html'; return undefined; }
@@ -35,11 +40,13 @@
   };
 
   function route() {
-    const parts = (location.hash.replace(/^#\/?/, '') || 'dashboard').split('/');
+    clearInterval(watchTimer);
+    let parts = (location.hash.replace(/^#\/?/, '') || (isProctor ? 'watch' : 'dashboard')).split('/');
+    if (isProctor && parts[0] !== 'watch') parts = ['watch'];
     document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === parts[0]));
     $('#sidebar').classList.remove('open');
     clear(view).appendChild(el('div.row', [el('span.spinner.dark'), el('span.muted', { text: 'Loading…' })]));
-    const pages = { dashboard, patterns, tests, test: testDetail, bank, settings, usage, ranking: finalRanking };
+    const pages = { dashboard, patterns, tests, test: testDetail, bank, settings, usage, ranking: finalRanking, watch: liveWatch };
     handle(pages[parts[0]] || dashboard)(...parts.slice(1));
   }
 
@@ -1222,6 +1229,91 @@ Columns needed: ${cols}` });
         ])) : el('p.muted', { text: 'No candidates yet.' }),
       ]),
     );
+  }
+
+  // ----- Live Watch: invigilators watch the candidates writing now (newest camera photo, about once a minute) -----
+  const WATCH_KEY = 'kl_watch';
+  async function liveWatch() {
+    const exams = await api('/api/admin/watch/exams');
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem(WATCH_KEY) || '{}') || {}; } catch { saved = {}; }
+    const head = pageHead('Live Watch', 'Candidates writing now, with their newest camera photo (refreshed every minute). Click a candidate for the full proctoring report with every finding.');
+    if (!exams.length) {
+      clear(view).append(head, el('div.card', el('p.muted', { text: 'No online proctored exam is open right now.' })));
+      watchTimer = setInterval(route, 60000);
+      return;
+    }
+    const pick = el('select', exams.map((t) => el('option', { value: t.id, text: `${t.name} — ${t.writing} writing`, selected: String(t.id) === String(saved.test) })));
+    const q = el('input', { type: 'search', placeholder: 'Search name / application / hall ticket', value: saved.q || '' });
+    const risk = el('select', [['', 'All candidates'], ['flagged', 'With findings'], ['high', 'High risk'], ['medium', 'Medium risk'], ['nocam', 'No camera / camera lost']]
+      .map(([v, l]) => el('option', { value: v, text: l, selected: v === (saved.risk || '') })));
+    const groups = el('select', [1, 2, 3, 4, 5, 6, 8, 10].map((n) => el('option', { value: n, text: n === 1 ? 'Everyone' : `Split into ${n} groups`, selected: n === Number(saved.groups || 1) })));
+    const group = el('select');
+    const info = el('span.small.muted');
+    const grid = el('div.watch-grid');
+    const pager = el('div.row.mt');
+    let data = null, page = 0;
+    const PAGE = 48;
+    const save = () => { try { localStorage.setItem(WATCH_KEY, JSON.stringify({ test: pick.value, q: q.value, risk: risk.value, groups: groups.value, group: group.value })); } catch { /* private window */ } };
+    const fillGroups = () => {
+      const n = Number(groups.value);
+      clear(group).append(...Array.from({ length: n }, (_, i) => el('option', { value: i, text: n === 1 ? 'All' : `Group ${i + 1} of ${n}`, selected: i === Number(saved.group || 0) })));
+      group.style.display = n === 1 ? 'none' : '';
+    };
+    const ago = (iso) => {
+      if (!iso) return 'no new photo yet';
+      const s = Math.max(0, Math.round((Date.parse(data.now) - Date.parse(iso)) / 1000));
+      return s < 90 ? `photo ${s}s ago` : `photo ${Math.round(s / 60)} min ago`;
+    };
+    const left = (iso) => `${Math.max(0, Math.round((Date.parse(iso) - Date.parse(data.now)) / 60000))} min left`;
+    const render = () => {
+      if (!data) return;
+      // Groups split the candidates by attempt number, so each invigilator keeps the same candidates all session.
+      const n = Number(groups.value), g = Number(group.value) || 0;
+      const byId = [...data.rows].sort((a, b) => a.attempt_id - b.attempt_id);
+      const mine = new Set(byId.filter((_, i) => n === 1 || Math.floor(i * n / byId.length) === g).map((x) => x.attempt_id));
+      const term = q.value.trim().toLowerCase();
+      const f = risk.value;
+      const rows = data.rows.filter((x) => mine.has(x.attempt_id)
+        && (!term || [x.full_name, x.application_no, x.hall_ticket_no, x.contact].some((v) => String(v || '').toLowerCase().includes(term)))
+        && (!f || (f === 'flagged' ? x.flags > 0 : f === 'nocam' ? !!x.camera : x.risk === f)));
+      const pages = Math.max(1, Math.ceil(rows.length / PAGE));
+      if (page >= pages) page = pages - 1;
+      info.textContent = `${data.rows.length} writing now · showing ${rows.length} · updated ${new Date(data.now).toLocaleTimeString('en-IN')}`;
+      const stamp = Date.parse(data.now);
+      clear(grid).append(...rows.slice(page * PAGE, (page + 1) * PAGE).map((x) => el('button.watch-tile' + (x.risk === 'high' ? '.risk-high' : x.risk === 'medium' ? '.risk-med' : ''), { type: 'button', title: 'Open the proctoring report', onclick: handle(() => proctorReport(x.attempt_id)) }, [
+        x.camera === 'none' ? el('div.watch-nocam', { text: 'Writing without a camera' })
+          : el('img', { src: `/api/admin/attempts/${x.attempt_id}/live.jpg?t=${stamp}`, alt: x.full_name, loading: 'lazy', onerror: (e) => { e.target.replaceWith(el('div.watch-nocam', { text: 'No photo yet' })); } }),
+        el('div.watch-name', { text: x.full_name }),
+        el('div.small.muted', { text: [x.application_no, x.hall_ticket_no].filter(Boolean).join(' · ') || x.contact }),
+        el('div.watch-meta', [riskBadge(x.risk), x.camera === 'lost' ? el('span.badge.pending', { text: 'CAMERA LOST' }) : null,
+          el('span.small', { text: `${x.flags} finding${x.flags === 1 ? '' : 's'}` })]),
+        el('div.small.muted', { text: `${ago(x.frame_at)} · ${left(x.deadline_at)}` }),
+      ])));
+      if (!rows.length) grid.append(el('p.muted', { text: data.rows.length ? 'No candidate matches.' : 'Nobody is writing this exam right now.' }));
+      clear(pager).append(...(pages > 1 ? [
+        el('button.btn.secondary.sm', { type: 'button', text: '← Previous', disabled: page === 0, onclick: () => { page--; render(); } }),
+        el('span.small', { text: `Page ${page + 1} of ${pages}` }),
+        el('button.btn.secondary.sm', { type: 'button', text: 'Next →', disabled: page >= pages - 1, onclick: () => { page++; render(); } }),
+      ] : []));
+    };
+    const load = handle(async () => {
+      data = await api(`/api/admin/tests/${pick.value}/watch`);
+      render();
+    });
+    fillGroups();
+    pick.addEventListener('change', () => { page = 0; save(); data = null; clear(grid); load(); });
+    q.addEventListener('input', () => { page = 0; save(); render(); });
+    risk.addEventListener('change', () => { page = 0; save(); render(); });
+    groups.addEventListener('change', () => { saved.group = 0; fillGroups(); page = 0; save(); render(); });
+    group.addEventListener('change', () => { page = 0; save(); render(); });
+    clear(view).append(head, el('div.card', [
+      el('div.row', { style: 'flex-wrap:wrap;gap:8px' }, [pick, groups, group, risk, q, el('button.btn.secondary.sm', { type: 'button', text: '⟳ Refresh', onclick: load }), info]),
+      el('p.small.muted', { text: 'Red border = high risk, amber = medium. Findings are evidence for review: the system never stops a candidate\'s exam on its own. If you see a problem, note the candidate\'s name and application number and report it to the exam coordinator.' }),
+      grid, pager,
+    ]));
+    await load();
+    watchTimer = setInterval(load, 60000);
   }
 
   async function proctorReport(attemptId) {

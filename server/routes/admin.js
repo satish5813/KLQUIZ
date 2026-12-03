@@ -48,7 +48,19 @@ router.post('/logout', (req, res) => {
 
 router.use(requireAdmin);
 
-router.get('/me', (req, res) => res.json({ username: req.admin.username }));
+router.get('/me', (req, res) => res.json({ username: req.admin.username, role: req.admin.role, full_name: req.admin.full_name }));
+
+// Proctor (invigilator) accounts may only watch candidates: the Live Watch page, the proctoring report and its
+// photos. Everything else (results, pass keys, settings, student lists, exports, changes) is refused.
+const PROCTOR_ROUTES = [
+  ['GET', /^\/watch\/exams$/], ['GET', /^\/tests\/\d+\/watch$/], ['GET', /^\/attempts\/\d+\/live\.jpg$/],
+  ['GET', /^\/attempts\/\d+\/proctor$/], ['GET', /^\/proctor\/file\/\d+$/], ['GET', /^\/students\/\d+\/photo$/],
+  ['POST', /^\/password$/],
+];
+router.use((req, res, next) => {
+  if (req.admin.role !== 'proctor' || PROCTOR_ROUTES.some(([m, re]) => m === req.method && re.test(req.path))) return next();
+  fail(403, 'Invigilator accounts can only watch candidates.');
+});
 
 router.post('/password', async (req, res) => {
   const current = v.str(req.body.current, 'Current password', { max: 200 });
@@ -937,6 +949,49 @@ router.get('/proctor/file/:eventId', (req, res) => {
   const abs = e && e.file && proctor.fileFor(e.file);
   if (!abs) fail(404, 'File not found');
   res.set('Cache-Control', 'private, max-age=3600');
+  res.sendFile(abs);
+});
+
+// ---------------- Live Watch (invigilators) ----------------
+// Live online-proctored exams that are not hidden, with how many candidates are writing now.
+router.get('/watch/exams', (req, res) => {
+  finalizeExpired();
+  const now = new Date().toISOString();
+  res.json(all(`SELECT t.id, t.name, t.exam_code, t.start_at, t.end_at, t.proctor_mode,
+      (SELECT COUNT(*) FROM attempts a WHERE a.test_id = t.id AND a.status = 'in_progress' AND a.deadline_at > ?) AS writing,
+      (SELECT COUNT(*) FROM attempts a WHERE a.test_id = t.id AND a.status = 'submitted') AS submitted
+    FROM tests t WHERE t.status = 'live' AND t.hidden = 0 AND t.proctor_mode IN ('ai', 'browser') ORDER BY t.exam_code, t.id`, now)
+    .filter((t) => testWindowState(t) !== 'ended'));
+});
+// Candidates writing one exam now, newest camera frame time, findings so far.
+router.get('/tests/:id/watch', (req, res) => {
+  const t = loadTest(req.params.id);
+  finalizeExpired(t.id);
+  const rows = all(`SELECT a.*, s.full_name, s.email, s.mobile, s.application_no, s.hall_ticket_no FROM attempts a JOIN students s ON s.id = a.student_id
+    WHERE a.test_id = ? AND a.status = 'in_progress' AND a.deadline_at > ? ORDER BY a.proctor_high DESC, a.proctor_flags DESC, s.full_name`, t.id, new Date().toISOString())
+    .map((a) => {
+      const f = proctor.latest(a.id);
+      return {
+        attempt_id: a.id, student_id: a.student_id, full_name: a.full_name, contact: shownEmail(a.email) || a.mobile,
+        application_no: a.application_no || (String(a.email).startsWith('app:') ? a.email.slice(4) : null), hall_ticket_no: a.hall_ticket_no,
+        started_at: a.started_at, deadline_at: a.deadline_at, camera: a.camera, violations: a.violations,
+        flags: a.proctor_flags, high: a.proctor_high, risk: proctor.risk(a), frame_at: f ? new Date(f.at).toISOString() : null,
+      };
+    });
+  res.json({ test: { id: t.id, name: t.name, exam_code: t.exam_code, proctor_mode: t.proctor_mode }, now: new Date().toISOString(), rows });
+});
+// Newest camera frame of a candidate (from memory; after a server restart, the last photo on file).
+router.get('/attempts/:id/live.jpg', (req, res) => {
+  const id = v.int(req.params.id, 'id', { min: 1 });
+  res.set('Cache-Control', 'private, no-store');
+  const f = proctor.latest(id);
+  if (f) {
+    res.set('X-Frame-At', new Date(f.at).toISOString());
+    return res.type('jpeg').send(f.jpeg);
+  }
+  const e = get("SELECT file FROM proctor_events WHERE attempt_id = ? AND file LIKE '%.jpg' ORDER BY id DESC LIMIT 1", id);
+  const abs = e && proctor.fileFor(e.file);
+  if (!abs) fail(404, 'No photo yet');
   res.sendFile(abs);
 });
 
