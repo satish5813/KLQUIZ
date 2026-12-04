@@ -12,6 +12,7 @@ const {
 } = require('../exam');
 const { DEFAULT_INSTRUCTIONS, bankCode } = require('../seed');
 const proctor = require('../proctor');
+const fx = require('../fx');
 const crm = require('../crm');
 const mailer = require('../mailer');
 const { readStudentSheet } = require('../sheet');
@@ -123,6 +124,7 @@ router.get('/settings', (req, res) => {
     gemini_key_hint: key ? `••••${key.slice(-4)}` : '',
     gemini_model: model,
     usd_inr: proctor.usdInr(),
+    fx_today: fx.today(),
   });
 });
 
@@ -995,10 +997,11 @@ router.get('/students/:id/photo', (req, res) => {
 });
 
 // ---------------- AI proctoring report ----------------
-const inr = (usd) => Math.round(usd * proctor.usdInr() * 100) / 100;
+// Rupees at the dollar rate of the IST day the money was spent (server/fx.js).
+const inr = (usd, day) => fx.inrOn(usd, day || fx.istDay());
 const proctorSummary = (a) => ({
   flags: a.proctor_flags, high: a.proctor_high, risk: proctor.risk(a),
-  ai_calls: a.ai_calls, tokens_in: a.ai_tokens_in, tokens_out: a.ai_tokens_out, cost_usd: a.ai_cost_usd, cost_inr: inr(a.ai_cost_usd),
+  ai_calls: a.ai_calls, tokens_in: a.ai_tokens_in, tokens_out: a.ai_tokens_out, cost_usd: a.ai_cost_usd, cost_inr: inr(a.ai_cost_usd, fx.dayOf(a.started_at)),
 });
 
 router.get('/tests/:id/proctoring', (req, res) => {
@@ -1009,13 +1012,14 @@ router.get('/tests/:id/proctoring', (req, res) => {
     started_at: a.started_at, submitted_at: a.submitted_at, camera: a.camera, ...proctorSummary(a),
   }));
   const usd = rows.reduce((m, r) => m + r.cost_usd, 0);
+  const rupees = Math.round(rows.reduce((m, r) => m + r.cost_inr, 0) * 100) / 100;
   res.json({
-    proctor_mode: t.proctor_mode, model: proctor.MODEL, usd_inr: proctor.usdInr(), ai: proctor.status(),
+    proctor_mode: t.proctor_mode, model: proctor.MODEL, usd_inr: fx.today().usd_inr, ai: proctor.status(),
     totals: {
       candidates: rows.length, high: rows.filter((r) => r.risk === 'high').length, medium: rows.filter((r) => r.risk === 'medium').length,
-      ai_calls: rows.reduce((m, r) => m + r.ai_calls, 0), cost_usd: usd, cost_inr: inr(usd),
+      ai_calls: rows.reduce((m, r) => m + r.ai_calls, 0), cost_usd: usd, cost_inr: rupees,
       tokens_in: rows.reduce((m, r) => m + r.tokens_in, 0), tokens_out: rows.reduce((m, r) => m + r.tokens_out, 0),
-      per_candidate_inr: rows.length ? inr(usd / rows.length) : 0,
+      per_candidate_inr: rows.length ? Math.round((rupees / rows.length) * 100) / 100 : 0,
     },
     rows,
   });
@@ -1026,17 +1030,27 @@ router.get('/tests/:id/proctoring', (req, res) => {
 router.get('/traffic', (req, res) => res.json(require('../traffic').report()));
 
 router.get('/ai-usage', (req, res) => {
-  const rate = proctor.usdInr();
+  const r2 = (n) => Math.round(n * 100) / 100;
+  // Rupees per exam = each day's spend at that day's rate.
+  const testInr = new Map();
+  for (const x of all(`SELECT test_id, date(datetime(at), '+330 minutes') day, SUM(cost_usd) usd FROM ai_usage GROUP BY test_id, day`)) {
+    testInr.set(x.test_id, (testInr.get(x.test_id) || 0) + inr(x.usd, x.day));
+  }
   const perTest = all(`SELECT u.test_id, t.name, t.exam_code, COUNT(DISTINCT u.attempt_id) students, COUNT(*) calls,
       SUM(u.tokens_in) tokens_in, SUM(u.tokens_out) tokens_out, SUM(u.cost_usd) cost_usd, MIN(u.at) first_at, MAX(u.at) last_at
     FROM ai_usage u LEFT JOIN tests t ON t.id = u.test_id GROUP BY u.test_id ORDER BY MAX(u.at) DESC`)
-    .map((r) => ({ ...r, cost_inr: inr(r.cost_usd), per_student_inr: r.students ? inr(r.cost_usd / r.students) : 0,
-      per_call_tokens: r.calls ? Math.round((r.tokens_in + r.tokens_out) / r.calls) : 0 }));
-  const perDay = all(`SELECT date(u.at, '+330 minutes') day, COUNT(DISTINCT u.attempt_id) students, COUNT(*) calls,
+    .map((r) => {
+      const rupees = r2(testInr.get(r.test_id) || 0);
+      return { ...r, cost_inr: rupees, per_student_inr: r.students ? r2(rupees / r.students) : 0,
+        per_call_tokens: r.calls ? Math.round((r.tokens_in + r.tokens_out) / r.calls) : 0 };
+    });
+  const perDay = all(`SELECT date(datetime(u.at), '+330 minutes') day, COUNT(DISTINCT u.attempt_id) students, COUNT(*) calls,
       SUM(u.tokens_in) tokens_in, SUM(u.tokens_out) tokens_out, SUM(u.cost_usd) cost_usd FROM ai_usage u GROUP BY day ORDER BY day DESC`)
-    .map((r) => ({ ...r, cost_inr: inr(r.cost_usd) }));
+    .map((r) => ({ ...r, usd_inr: fx.rateOn(r.day), cost_inr: inr(r.cost_usd, r.day), per_student_inr: r.students ? r2(inr(r.cost_usd, r.day) / r.students) : 0 }));
   const tot = get('SELECT COUNT(*) calls, COALESCE(SUM(tokens_in), 0) tokens_in, COALESCE(SUM(tokens_out), 0) tokens_out, COALESCE(SUM(cost_usd), 0) cost_usd FROM ai_usage');
-  res.json({ model: proctor.MODEL, usd_inr: rate, totals: { ...tot, cost_inr: inr(tot.cost_usd) }, per_test: perTest, per_day: perDay });
+  const fxNow = fx.today();
+  res.json({ model: proctor.MODEL, usd_inr: fxNow.usd_inr, fx: fxNow,
+    totals: { ...tot, cost_inr: r2(perDay.reduce((m, d) => m + d.cost_inr, 0)) }, per_test: perTest, per_day: perDay });
 });
 
 // Per-student ledger for one exam (CSV), including students whose attempt was later reset.
@@ -1044,7 +1058,7 @@ router.get('/tests/:id/ai-usage.csv', (req, res) => {
   const t = loadTest(req.params.id);
   const rows = all(`SELECT attempt_id, student_name, COUNT(*) calls, SUM(tokens_in) tin, SUM(tokens_out) tout, SUM(cost_usd) usd,
       MIN(at) first_at, MAX(at) last_at FROM ai_usage WHERE test_id = ? GROUP BY attempt_id ORDER BY attempt_id`, t.id)
-    .map((r) => [r.attempt_id, r.student_name, r.calls, r.tin, r.tout, r.tin + r.tout, r.usd.toFixed(6), inr(r.usd), r.first_at, r.last_at]);
+    .map((r) => [r.attempt_id, r.student_name, r.calls, r.tin, r.tout, r.tin + r.tout, r.usd.toFixed(6), inr(r.usd, fx.dayOf(r.first_at)), r.first_at, r.last_at]);
   sendCsv(res, `${t.exam_code}_${t.name}_ai_usage.csv`,
     ['Attempt', 'Student', 'AI checks', 'Input tokens', 'Output tokens', 'Total tokens', 'Cost (USD)', 'Cost (INR)', 'First check', 'Last check'], rows);
 });
@@ -1172,6 +1186,118 @@ const sendCsv = (res, name, header, rows) => {
   res.setHeader('Content-Disposition', `attachment; filename="${name.replace(/[^\w.-]/g, '_')}"`);
   res.send(`﻿${[header, ...rows].map((r) => r.map(csvCell).join(',')).join('\r\n')}`);
 };
+
+// ---------------- date-wise reports ----------------
+// Per IST day (and per exam on a chosen day): registrations (spot ones too), Edmission pushes, exams started and
+// submitted, scores, AI proctoring cost at that day's dollar rate, and login codes sent.
+const IST = (col) => `date(datetime(${col}), '+330 minutes')`;
+const isDay = (d) => (/^\d{4}-\d\d-\d\d$/.test(String(d || '')) ? String(d) : fail(400, 'Date must be YYYY-MM-DD'));
+const istTime = (ts) => (ts ? new Date(Date.parse(/Z$|[+-]\d\d:\d\d$/.test(ts) ? ts : `${String(ts).replace(' ', 'T')}Z`) + 330 * 60e3).toISOString().slice(0, 16).replace('T', ' ') : '');
+const r2 = (n) => Math.round((n || 0) * 100) / 100;
+
+function reportRows(day) {
+  const where = (col) => (day ? `AND ${IST(col)} = '${isDay(day)}'` : '');
+  const parts = [
+    all(`SELECT ${IST('registered_at')} day, test_id, COUNT(*) registered, COALESCE(SUM(spot = 1), 0) spot
+      FROM students WHERE registered_at IS NOT NULL AND crm_id IS NULL ${where('registered_at')} GROUP BY day, test_id`),
+    all(`SELECT ${IST('created_at')} day, test_id, COUNT(*) pushed FROM students
+      WHERE crm_id IS NOT NULL AND revoked = 0 ${where('created_at')} GROUP BY day, test_id`),
+    all(`SELECT ${IST('started_at')} day, test_id, COUNT(*) started FROM attempts WHERE 1 = 1 ${where('started_at')} GROUP BY day, test_id`),
+    all(`SELECT ${IST('submitted_at')} day, test_id, COUNT(*) submitted, COALESCE(SUM(submit_reason LIKE '%violation%'), 0) auto_submitted,
+        AVG(score) avg_score, MAX(score) top_score FROM attempts WHERE status = 'submitted' AND submitted_at IS NOT NULL ${where('submitted_at')} GROUP BY day, test_id`),
+    all(`SELECT ${IST('at')} day, test_id, COUNT(DISTINCT attempt_id) ai_students, COUNT(*) ai_checks, SUM(cost_usd) ai_usd
+      FROM ai_usage WHERE 1 = 1 ${where('at')} GROUP BY day, test_id`),
+    all(`SELECT ${IST('at')} day, test_id, COALESCE(SUM(outcome = 'sent'), 0) otp_sent, COALESCE(SUM(outcome = 'failed'), 0) otp_failed,
+        COALESCE(SUM(outcome = 'too_soon'), 0) otp_too_soon FROM otp_log WHERE 1 = 1 ${where('at')} GROUP BY day, test_id`),
+  ];
+  const m = new Map();
+  const zero = { registered: 0, spot: 0, pushed: 0, started: 0, submitted: 0, auto_submitted: 0, avg_score: null, top_score: null,
+    ai_students: 0, ai_checks: 0, ai_usd: 0, otp_sent: 0, otp_failed: 0, otp_too_soon: 0 };
+  for (const p of parts) for (const r of p) {
+    if (!r.day) continue;
+    const k = `${r.day}|${r.test_id}`;
+    if (!m.has(k)) m.set(k, { day: r.day, test_id: r.test_id, ...zero });
+    Object.assign(m.get(k), r);
+  }
+  return [...m.values()].map((r) => ({ ...r, ai_inr: fx.inrOn(r.ai_usd, r.day) }));
+}
+const sumUp = (rows) => {
+  const t = { registered: 0, spot: 0, pushed: 0, started: 0, submitted: 0, auto_submitted: 0, ai_students: 0, ai_checks: 0, ai_usd: 0, ai_inr: 0, otp_sent: 0, otp_failed: 0, otp_too_soon: 0 };
+  for (const r of rows) for (const k of Object.keys(t)) t[k] += r[k] || 0;
+  t.ai_inr = r2(t.ai_inr);
+  t.ai_per_student_inr = t.ai_students ? r2(t.ai_inr / t.ai_students) : 0;
+  return t;
+};
+
+function dailySummary() {
+  const byDay = new Map();
+  for (const r of reportRows()) {
+    if (!byDay.has(r.day)) byDay.set(r.day, []);
+    byDay.get(r.day).push(r);
+  }
+  return [...byDay.entries()].sort((a, b) => (a[0] < b[0] ? 1 : -1))
+    .map(([day, rows]) => ({ day, exams: new Set(rows.filter((r) => r.started || r.submitted).map((r) => r.test_id)).size, ...sumUp(rows), usd_inr: fx.rateOn(day) }));
+}
+
+router.get('/reports/daily', (req, res) => {
+  finalizeExpired();
+  res.json({ fx: fx.today(), days: dailySummary() });
+});
+
+router.get('/reports/day', (req, res) => {
+  finalizeExpired();
+  const day = isDay(req.query.date);
+  const tests = new Map(all(`SELECT t.id, t.name, t.exam_code, t.public_code, t.registration_mode, t.marks_correct,
+      (SELECT COALESCE(SUM(question_count), 0) FROM test_sections s WHERE s.test_id = t.id) questions FROM tests t`).map((t) => [t.id, t]));
+  const exams = reportRows(day).map((r) => {
+    const t = tests.get(r.test_id) || { name: `Exam #${r.test_id}`, exam_code: '' };
+    return { ...r, name: t.name, exam_code: t.public_code || t.exam_code, edmission: t.registration_mode === 'crm',
+      max_score: t.questions ? t.questions * t.marks_correct : null, avg_score: r.avg_score === null ? null : r2(r.avg_score),
+      ai_per_student_inr: r.ai_students ? r2(r.ai_inr / r.ai_students) : 0 };
+  }).sort((a, b) => b.started - a.started || b.registered - a.registered || a.test_id - b.test_id);
+  const rate = get('SELECT usd_inr, source FROM fx_rates WHERE day = ?', day);
+  res.json({ day, usd_inr: fx.rateOn(day), fx_source: rate ? rate.source : 'nearest earlier day', totals: sumUp(exams), exams });
+});
+
+router.get('/reports/daily.csv', (req, res) => {
+  const rows = dailySummary().map((d) => [d.day, d.exams, d.registered, d.spot, d.pushed, d.started, d.submitted, d.auto_submitted,
+    d.ai_students, d.ai_checks, d.ai_usd.toFixed(4), d.usd_inr, d.ai_inr, d.ai_per_student_inr, d.otp_sent, d.otp_failed]);
+  sendCsv(res, 'date_wise_summary.csv', ['Date (IST)', 'Exams written', 'Registered', 'of which Spot', 'Edmission pushed', 'Started', 'Submitted',
+    'Auto-submitted (violations)', 'AI students', 'AI checks', 'AI cost (USD)', 'USD to INR', 'AI cost (INR)', 'AI cost per student (INR)',
+    'Login codes sent', 'Login codes failed'], rows);
+});
+
+// Results of one day: every exam submitted that day (optionally one exam), best score first within each exam.
+router.get('/reports/day.csv', (req, res) => {
+  finalizeExpired();
+  const day = isDay(req.query.date);
+  const tid = req.query.test_id ? v.int(req.query.test_id, 'Exam', { min: 1 }) : null;
+  const rows = all(`SELECT a.*, s.full_name, s.email, s.mobile, s.application_no, s.hall_ticket_no, s.spot, s.crm_id, t.name test_name,
+      COALESCE(t.public_code, t.exam_code) code, t.marks_correct, (SELECT COALESCE(SUM(question_count), 0) FROM test_sections x WHERE x.test_id = t.id) questions
+    FROM attempts a JOIN students s ON s.id = a.student_id JOIN tests t ON t.id = a.test_id
+    WHERE a.status = 'submitted' AND ${IST('a.submitted_at')} = ? ${tid ? 'AND a.test_id = ?' : ''}
+    ORDER BY t.id, a.score DESC, a.submitted_at`, ...(tid ? [day, tid] : [day]))
+    .map((a) => [day, a.test_name, a.code, a.full_name, a.application_no || appNoOf(a.email), a.hall_ticket_no || '', a.spot ? 'Spot' : a.crm_id ? 'Edmission' : 'List / walk-in',
+      shownEmail(a.email), a.mobile, a.score, a.questions * a.marks_correct, a.correct, a.wrong, a.unanswered,
+      Math.round((Date.parse(a.submitted_at) - Date.parse(a.started_at)) / 60000), a.violations, a.submit_reason,
+      a.camera === 'none' ? 'no camera' : a.camera === 'lost' ? 'camera lost' : 'camera', istTime(a.started_at), istTime(a.submitted_at)]);
+  sendCsv(res, `results_${day}${tid ? `_exam${tid}` : ''}.csv`, ['Date (IST)', 'Exam', 'Exam code', 'Name', 'Application No', 'Hall Ticket No', 'Type',
+    'Email', 'Mobile', 'Score', 'Max score', 'Correct', 'Wrong', 'Unanswered', 'Time (min)', 'Violations', 'Submitted by', 'Camera',
+    'Started (IST)', 'Submitted (IST)'], rows);
+});
+
+// Login-code history (Edmission exams) for one day, or for one candidate (application no, email or mobile).
+router.get('/reports/otp', (req, res) => {
+  const q = String(req.query.q || '').trim().toLowerCase().slice(0, 80);
+  const day = q ? null : isDay(req.query.date);
+  const rows = all(`SELECT o.at, o.outcome, o.channel, o.error, o.test_id, COALESCE(t.public_code, t.exam_code) code, s.full_name, s.application_no, s.email, s.mobile,
+      (SELECT a.status FROM attempts a WHERE a.student_id = s.id) attempt
+    FROM otp_log o LEFT JOIN students s ON s.id = o.student_id LEFT JOIN tests t ON t.id = o.test_id
+    WHERE ${q ? '(lower(s.application_no) = ? OR lower(s.email) = ? OR s.mobile = ?)' : `${IST('o.at')} = ?`}
+    ORDER BY o.id DESC LIMIT 300`, ...(q ? [q, q, q.replace(/\D/g, '').slice(-10) || '-'] : [day]))
+    .map((r) => ({ ...r, email: crm.maskEmail(r.email || ''), mobile: crm.maskPhone(r.mobile || ''), at_ist: istTime(r.at) }));
+  res.json({ rows });
+});
 
 // ---------------- final ranking across phases ----------------
 // One merit list for an exam conducted in several phases (tests). Scores are compared as a percentage of each

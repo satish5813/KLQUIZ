@@ -67,8 +67,8 @@ router.post('/register', registerLimiter, (req, res) => {
   // Trial/practice sessions ask only for a name. Each registration is a new candidate; the session cookie lets
   // them resume in the same browser. The placeholder email keeps the per-test uniqueness rule intact.
   if (test.registration_mode === 'name_only') {
-    const r = run(`INSERT INTO students (test_id, full_name, address, email, mobile, parent_mobile, reg_ip) VALUES (?, ?, '', ?, '', '', ?)`,
-      test.id, fullName, `name-only:${crypto.randomBytes(8).toString('hex')}`, req.ip);
+    const r = run(`INSERT INTO students (test_id, full_name, address, email, mobile, parent_mobile, reg_ip, registered_at) VALUES (?, ?, '', ?, '', '', ?, ?)`,
+      test.id, fullName, `name-only:${crypto.randomBytes(8).toString('hex')}`, req.ip, new Date().toISOString());
     res.cookie('kl_reg', sign({ sid: Number(r.lastInsertRowid), tid: test.id, role: 'reg' }, 3600), cookieOpts(3600 * 1000));
     return res.json({ ok: true, name: fullName, test: test.name, returning: false });
   }
@@ -88,14 +88,14 @@ router.post('/register', registerLimiter, (req, res) => {
     const returning = !!student && !listedFirst;
     if (listedFirst) {
       // On the uploaded student list and registering for the first time: the list's name is kept.
-      run('UPDATE students SET reg_ip = ? WHERE id = ?', req.ip, student.id);
+      run('UPDATE students SET reg_ip = ?, registered_at = ? WHERE id = ?', req.ip, new Date().toISOString(), student.id);
     } else if (student) {
       if (!student.listed && student.full_name.toLowerCase() !== fullName.toLowerCase()) fail(409, 'This application number is already registered with a different name.');
       const a = get('SELECT status FROM attempts WHERE student_id = ?', student.id);
       if (a && a.status === 'submitted') fail(409, 'You have already submitted this exam.');
     } else {
-      const r = run(`INSERT INTO students (test_id, full_name, address, email, mobile, parent_mobile, reg_ip) VALUES (?, ?, '', ?, '', '', ?)`,
-        test.id, fullName, key, req.ip);
+      const r = run(`INSERT INTO students (test_id, full_name, address, email, mobile, parent_mobile, reg_ip, registered_at) VALUES (?, ?, '', ?, '', '', ?, ?)`,
+        test.id, fullName, key, req.ip, new Date().toISOString());
       student = get('SELECT * FROM students WHERE id = ?', r.lastInsertRowid);
     }
     res.cookie('kl_reg', sign({ sid: student.id, tid: test.id, role: 'reg' }, 3600), cookieOpts(3600 * 1000));
@@ -128,7 +128,8 @@ router.post('/register', registerLimiter, (req, res) => {
       if (get('SELECT 1 FROM students WHERE test_id = ? AND hall_ticket_no = ? AND id <> ?', test.id, hallNo, student.id)) fail(409, 'This hall ticket number is already registered for this exam with another application number.');
       // Spot numbers are issued before the candidate is known: they are listed as "Spot candidate" and take the name typed here.
       const name = student.full_name === SPOT_NAME ? fullName : student.full_name;
-      run('UPDATE students SET full_name = ?, email = ?, mobile = ?, hall_ticket_no = ?, reg_ip = ?, spot = MAX(spot, ?) WHERE id = ?', name, email, mobile, hallNo, req.ip, student.full_name === SPOT_NAME ? 1 : 0, student.id);
+      run('UPDATE students SET full_name = ?, email = ?, mobile = ?, hall_ticket_no = ?, reg_ip = ?, registered_at = ?, spot = MAX(spot, ?) WHERE id = ?',
+        name, email, mobile, hallNo, req.ip, new Date().toISOString(), student.full_name === SPOT_NAME ? 1 : 0, student.id);
       student = get('SELECT * FROM students WHERE id = ?', student.id);
     } else if (student) {
       if (student.email !== email || student.hall_ticket_no !== hallNo) {
@@ -140,8 +141,8 @@ router.post('/register', registerLimiter, (req, res) => {
     } else {
       if (get('SELECT 1 FROM students WHERE test_id = ? AND email = ?', test.id, email)) fail(409, 'This email is already registered for this exam with another application number.');
       if (get('SELECT 1 FROM students WHERE test_id = ? AND hall_ticket_no = ?', test.id, hallNo)) fail(409, 'This hall ticket number is already registered for this exam with another application number.');
-      const r = run(`INSERT INTO students (test_id, full_name, address, email, mobile, parent_mobile, application_no, hall_ticket_no, reg_ip)
-        VALUES (?, ?, '', ?, ?, '', ?, ?, ?)`, test.id, fullName, email, mobile, appNo, hallNo, req.ip);
+      const r = run(`INSERT INTO students (test_id, full_name, address, email, mobile, parent_mobile, application_no, hall_ticket_no, reg_ip, registered_at)
+        VALUES (?, ?, '', ?, ?, '', ?, ?, ?, ?)`, test.id, fullName, email, mobile, appNo, hallNo, req.ip, new Date().toISOString());
       student = get('SELECT * FROM students WHERE id = ?', r.lastInsertRowid);
     }
     res.cookie('kl_reg', sign({ sid: student.id, tid: test.id, role: 'reg' }, 3600), cookieOpts(3600 * 1000));
@@ -166,7 +167,7 @@ router.post('/register', registerLimiter, (req, res) => {
   const listedFirst = waitingFromList(student);
   const returning = !!student && !listedFirst;
   if (listedFirst) {
-    run('UPDATE students SET mobile = ?, address = ?, parent_mobile = ?, reg_ip = ? WHERE id = ?', d.mobile, d.address, d.parent_mobile, req.ip, student.id);
+    run('UPDATE students SET mobile = ?, address = ?, parent_mobile = ?, reg_ip = ?, registered_at = ? WHERE id = ?', d.mobile, d.address, d.parent_mobile, req.ip, new Date().toISOString(), student.id);
     student = get('SELECT * FROM students WHERE id = ?', student.id);
   } else if (student) {
     // Returning candidate (e.g. browser crashed): must match the mobile number registered before.
@@ -174,8 +175,8 @@ router.post('/register', registerLimiter, (req, res) => {
     const a = get('SELECT status FROM attempts WHERE student_id = ?', student.id);
     if (a && a.status === 'submitted') fail(409, 'You have already submitted this exam.');
   } else {
-    const r = run(`INSERT INTO students (test_id, full_name, address, email, mobile, parent_mobile, reg_ip) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      test.id, d.full_name, d.address, d.email, d.mobile, d.parent_mobile, req.ip);
+    const r = run(`INSERT INTO students (test_id, full_name, address, email, mobile, parent_mobile, reg_ip, registered_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      test.id, d.full_name, d.address, d.email, d.mobile, d.parent_mobile, req.ip, new Date().toISOString());
     student = get('SELECT * FROM students WHERE id = ?', r.lastInsertRowid);
   }
   res.cookie('kl_reg', sign({ sid: student.id, tid: test.id, role: 'reg' }, 3600), cookieOpts(3600 * 1000));
@@ -256,15 +257,20 @@ function crmWindowCheck(test) {
   if (test.start_at && Date.now() < Date.parse(test.start_at)) fail(403, `Your exam opens on ${ist(test.start_at)}. Please come back then.`);
   fail(403, STATE_MSG[state]);
 }
+const otpLog = (st, outcome, channel = '', error = '') => run('INSERT INTO otp_log (at, test_id, student_id, outcome, channel, error) VALUES (?, ?, ?, ?, ?, ?)',
+  new Date().toISOString(), st.test_id, st.id, outcome, channel, String(error).slice(0, 300));
 const lockedOut = (st) => st.otp_lock_until && Date.now() < Date.parse(st.otp_lock_until);
 
 router.post('/crm/lookup', crmLimiter, (req, res) => {
   const { st, test } = findCrmStudent(req.body);
   const a = get('SELECT status FROM attempts WHERE student_id = ?', st.id);
+  const ch = mailer.channels();
   res.json({
     name: st.first_name || st.full_name, application_no: st.application_no,
     exam: { name: test.name, start_at: test.start_at, end_at: test.end_at, duration_min: test.duration_min, state: testWindowState(test), opens: test.start_at ? ist(test.start_at) : null },
-    email: crm.maskEmail(st.email), phone: crm.maskPhone(st.mobile), submitted: !!(a && a.status === 'submitted'),
+    // Only the channels the code is really sent on (SMS only when the SMS gateway is set up).
+    email: ch.email ? crm.maskEmail(st.email) : null, phone: ch.sms && st.mobile ? crm.maskPhone(st.mobile) : null,
+    submitted: !!(a && a.status === 'submitted'), resend_sec: crm.OTP_RESEND_MS / 1000,
   });
 });
 
@@ -274,36 +280,52 @@ router.post('/crm/otp', crmLimiter, async (req, res) => {
   const a = get('SELECT status FROM attempts WHERE student_id = ?', st.id);
   if (a && a.status === 'submitted') fail(409, 'You have already submitted this exam.');
   if (lockedOut(st)) fail(429, 'Too many wrong codes. Please wait 15 minutes and try again.');
-  if (st.otp_sent_at && Date.now() - Date.parse(st.otp_sent_at) < crm.OTP_RESEND_MS) fail(429, 'A code was just sent. Please wait a minute before asking for another one.');
+  const wait = st.otp_sent_at ? Math.ceil((crm.OTP_RESEND_MS - (Date.now() - Date.parse(st.otp_sent_at))) / 1000) : 0;
+  if (wait > 0) {
+    otpLog(st, 'too_soon');
+    fail(429, `A code was sent less than a minute ago. Please check your email (also the Spam / Junk folder), or ask for a new code in ${wait} seconds.`);
+  }
   const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
-  run('UPDATE students SET otp_hash = ?, otp_expires = ?, otp_tries = 0, otp_sent_at = ? WHERE id = ?',
+  // The previous code stays valid until it expires, in case its email arrives after this one was asked for.
+  const prevOk = st.otp_hash && st.otp_expires && Date.now() < Date.parse(st.otp_expires);
+  run('UPDATE students SET otp_prev_hash = ?, otp_prev_expires = ?, otp_hash = ?, otp_expires = ?, otp_tries = 0, otp_sent_at = ? WHERE id = ?',
+    prevOk ? st.otp_hash : null, prevOk ? st.otp_expires : null,
     crm.otpHash(st.id, code), new Date(Date.now() + crm.OTP_TTL_MS).toISOString(), new Date().toISOString(), st.id);
   const ch = mailer.channels();
   let sent = [];
+  let errors = [];
   if (ch.email || ch.sms) {
-    sent = await mailer.sendOtp({ email: st.email, mobile: st.mobile, name: st.first_name || st.full_name, exam: test.name, otp: code });
+    ({ sent, errors } = await mailer.sendOtp({ email: st.email, mobile: st.mobile, name: st.first_name || st.full_name, exam: test.name, otp: code }));
   } else if (process.env.NODE_ENV !== 'production') {
     console.log(`[dev] login code for ${st.crm_id}: ${code}`);
     sent = ['console'];
-  }
+  } else errors = ['no email or SMS set up'];
   if (!sent.length) {
+    otpLog(st, 'failed', '', errors.join('; '));
     run('UPDATE students SET otp_sent_at = NULL WHERE id = ?', st.id);
     fail(503, 'We could not send your login code right now. Please try again in a minute or contact the exam helpdesk.');
   }
-  res.json({ ok: true, sent_to: sent.map((c) => (c === 'sms' ? crm.maskPhone(st.mobile) : c === 'email' ? crm.maskEmail(st.email) : 'the server log (test mode)')) });
+  otpLog(st, 'sent', sent.join('+'), errors.join('; '));
+  res.json({ ok: true, resend_sec: crm.OTP_RESEND_MS / 1000,
+    sent_to: sent.map((c) => (c === 'sms' ? crm.maskPhone(st.mobile) : c === 'email' ? crm.maskEmail(st.email) : 'the server log (test mode)')) });
 });
 
 router.post('/crm/verify', crmLimiter, (req, res) => {
   const { st, test } = findCrmStudent(req.body);
   if (lockedOut(st)) fail(429, 'Too many wrong codes. Please wait 15 minutes and ask for a new code.');
   const otp = v.str(req.body.otp, 'Code', { max: 12 }).replace(/\D/g, '');
-  if (!st.otp_hash || !st.otp_expires || Date.now() > Date.parse(st.otp_expires)) fail(400, 'The code has expired. Please ask for a new code.');
-  const ok = otp.length === 6 && crypto.timingSafeEqual(Buffer.from(crm.otpHash(st.id, otp)), Buffer.from(st.otp_hash));
+  const live = (h, exp) => h && exp && Date.now() <= Date.parse(exp);
+  const cur = live(st.otp_hash, st.otp_expires);
+  const prev = live(st.otp_prev_hash, st.otp_prev_expires);
+  if (!cur && !prev) fail(400, 'The code has expired. Please ask for a new code.');
+  const given = Buffer.from(crm.otpHash(st.id, otp));
+  const ok = otp.length === 6 && ((cur && crypto.timingSafeEqual(given, Buffer.from(st.otp_hash)))
+    || (prev && crypto.timingSafeEqual(given, Buffer.from(st.otp_prev_hash))));
   if (!ok) {
     const tries = st.otp_tries + 1;
     const lock = tries >= crm.OTP_MAX_TRIES;
-    run('UPDATE students SET otp_tries = ?, otp_lock_until = ?, otp_hash = ? WHERE id = ?',
-      tries, lock ? new Date(Date.now() + crm.OTP_LOCK_MS).toISOString() : null, lock ? null : st.otp_hash, st.id);
+    run('UPDATE students SET otp_tries = ?, otp_lock_until = ?, otp_hash = ?, otp_prev_hash = ? WHERE id = ?',
+      tries, lock ? new Date(Date.now() + crm.OTP_LOCK_MS).toISOString() : null, lock ? null : st.otp_hash, lock ? null : st.otp_prev_hash, st.id);
     fail(401, lock ? 'Too many wrong codes. Please wait 15 minutes and ask for a new code.' : `Incorrect code. ${crm.OTP_MAX_TRIES - tries} attempt(s) left.`);
   }
   crmWindowCheck(test);
@@ -311,7 +333,7 @@ router.post('/crm/verify', crmLimiter, (req, res) => {
   if (a && a.status === 'submitted') fail(409, 'You have already submitted this exam.');
   // New session id: any other browser using this candidate's login is signed out.
   const sess = crypto.randomBytes(16).toString('hex');
-  run('UPDATE students SET session_id = ?, otp_hash = NULL, otp_tries = 0, otp_lock_until = NULL WHERE id = ?', sess, st.id);
+  run('UPDATE students SET session_id = ?, otp_hash = NULL, otp_prev_hash = NULL, otp_tries = 0, otp_lock_until = NULL WHERE id = ?', sess, st.id);
   const ttl = (test.duration_min + 60) * 60;
   res.cookie('kl_stu', sign({ sid: st.id, sess, role: 'student' }, ttl), cookieOpts(ttl * 1000));
   res.clearCookie('kl_reg', { path: '/' });

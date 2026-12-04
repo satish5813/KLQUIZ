@@ -30,21 +30,41 @@
     $('#examLine').textContent = `${r.exam.name}${r.application_no ? ` · Application No ${r.application_no}` : ''} · ${r.exam.duration_min} minutes`;
     const open = r.exam.state === 'open';
     $('#sendBtn').disabled = !open;
-    $('#sendBtn').textContent = open ? `Send login code to ${[r.email, r.phone].filter(Boolean).join(' / ')}` : 'Login opens when the exam starts';
+    $('#sendBtn').textContent = open ? `Send login code to ${[r.email, r.phone].filter(Boolean).join(' and ') || 'your registered email'}` : 'Login opens when the exam starts';
     if (!open) showInfo(r.exam.opens && r.exam.state !== 'ended' ? `Your exam opens on ${r.exam.opens}. Please come back then and reload this page.` : 'This exam is not open right now.');
     only('otpForm');
   }
 
+  // "Send a new code" waits out the server's one-minute gap with a visible countdown, so a second request is never
+  // silently refused.
+  let tick = null;
+  function resendIn(sec) {
+    const b = $('#resendBtn');
+    clearInterval(tick);
+    let left = Math.max(0, Math.round(sec));
+    const show = () => {
+      b.disabled = left > 0;
+      b.textContent = left > 0 ? `Send a new code (in ${left} s)` : 'Send a new code';
+    };
+    show();
+    tick = setInterval(() => { left -= 1; show(); if (left <= 0) clearInterval(tick); }, 1000);
+  }
   async function send(btn) {
     hide();
     await withBusy(btn, async () => {
       try {
         const r = await api('/api/student/crm/otp', { method: 'POST', body: ident });
-        $('#sentTo').textContent = `We sent a 6-digit code to ${r.sent_to.join(' and ')}. It is valid for 10 minutes.`;
+        $('#sentTo').textContent = `We sent a 6-digit code to ${r.sent_to.join(' and ')}. It is valid for 10 minutes. `
+          + 'Email can take a minute or two: please check your Inbox and also the Spam / Junk folder. If you ask for a new code, the earlier code still works too.';
         $('#codeBox').classList.remove('hidden');
         $('#sendBtn').classList.add('hidden');
         $('#otp').focus();
-      } catch (e) { showErr(e.message); }
+        setTimeout(() => resendIn(r.resend_sec || 60), 0);
+      } catch (e) {
+        showErr(e.message);
+        const m = /in (\d+) seconds/.exec(e.message);
+        if (m) { $('#codeBox').classList.remove('hidden'); $('#sendBtn').classList.add('hidden'); setTimeout(() => resendIn(Number(m[1])), 0); }
+      }
     });
   }
   $('#sendBtn').addEventListener('click', () => send($('#sendBtn')));

@@ -47,7 +47,7 @@
     document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === parts[0]));
     $('#sidebar').classList.remove('open');
     clear(view).appendChild(el('div.row', [el('span.spinner.dark'), el('span.muted', { text: 'Loading…' })]));
-    const pages = { dashboard, patterns, tests, test: testDetail, bank, settings, usage, ranking: finalRanking, watch: liveWatch };
+    const pages = { dashboard, patterns, tests, test: testDetail, bank, settings, usage, reports, ranking: finalRanking, watch: liveWatch };
     handle(pages[parts[0]] || dashboard)(...parts.slice(1));
   }
 
@@ -1294,7 +1294,7 @@ Columns needed: ${cols}` });
     const r = await api('/api/admin/ai-usage');
     const tt = r.totals;
     clear(view).append(
-      pageHead('AI Usage & Cost', 'Every Gemini proctoring check is recorded here with its tokens and cost, and kept even if an attempt is reset. Model ' + r.model + ', $1 = ₹' + r.usd_inr + '.',
+      pageHead('AI Usage & Cost', 'Every Gemini proctoring check is recorded here with its tokens and cost, and kept even if an attempt is reset. Model ' + r.model + '. Each day is converted at that day\'s dollar rate, fetched automatically (today $1 = ₹' + r.usd_inr + ', ' + r.fx.source + ').',
         [el('button.btn.secondary.sm', { type: 'button', text: '⟳ Refresh', onclick: route })]),
       el('div.stat-grid.mb', [
         stat(rupees(tt.cost_inr), 'Total AI cost', 'green'), stat(num(tt.calls), 'AI checks', ''),
@@ -1318,12 +1318,98 @@ Columns needed: ${cols}` });
       el('div.card', [
         el('h3', { text: 'By day (IST)' }),
         r.per_day.length ? el('div.table-wrap', el('table.table', [
-          el('thead', el('tr', ['Day', 'Students', 'AI checks', 'Input tokens', 'Output tokens', 'Cost'].map((h) => el('th', { text: h })))),
+          el('thead', el('tr', ['Day', 'Students', 'AI checks', 'Input tokens', 'Output tokens', '$1 =', 'Cost', 'Per student'].map((h) => el('th', { text: h })))),
           el('tbody', r.per_day.map((x) => el('tr', [el('td', { text: x.day }), el('td', { text: x.students }), el('td', { text: num(x.calls) }),
-            el('td', { text: num(x.tokens_in) }), el('td', { text: num(x.tokens_out) }), el('td', el('b', { text: rupees(x.cost_inr) }))]))),
+            el('td', { text: num(x.tokens_in) }), el('td', { text: num(x.tokens_out) }), el('td.small', { text: '₹' + x.usd_inr }), el('td', el('b', { text: rupees(x.cost_inr) })), el('td', { text: rupees(x.per_student_inr) })]))),
         ])) : el('p.muted', { text: '—' }),
       ]),
     );
+  }
+
+  // ----- date-wise reports (IST days) -----
+  async function reports(day) {
+    const d = await api('/api/admin/reports/daily');
+    const todayIst = new Date(Date.now() + 330 * 60e3).toISOString().slice(0, 10);
+    const sel = /^\d{4}-\d\d-\d\d$/.test(day || '') ? day : (d.days[0] ? d.days[0].day : todayIst);
+    const go = (x) => { location.hash = `#/reports/${x}`; };
+    const picker = el('input', { type: 'date', value: sel, max: todayIst });
+    picker.addEventListener('change', () => picker.value && go(picker.value));
+    const fxLine = `Dollar rate is fetched automatically every day (today $1 = ₹${d.fx.usd_inr}, ${d.fx.source}${d.fx.current ? '' : ', last known'}); each day's AI cost uses that day's rate.`;
+    const sumHead = ['Date', 'Exams', 'Registered', 'Spot', 'Edmission pushed', 'Started', 'Submitted', 'Auto-submitted', 'AI students', 'AI cost', 'Per student', '$1 =', 'Login codes'];
+    clear(view).append(
+      pageHead('Date-wise Reports', `Day-by-day registrations, exams written, results and AI cost (all times IST). ${fxLine}`, [
+        el('button.btn.secondary.sm', { type: 'button', text: '⟳ Refresh', onclick: route }),
+        el('a.btn.sm', { href: '/api/admin/reports/daily.csv', text: '⬇ Summary CSV' }),
+      ]),
+      el('div.card', [
+        el('h3', { text: 'Day by day' }),
+        d.days.length ? el('div.table-wrap', el('table.table', [
+          el('thead', el('tr', sumHead.map((h) => el('th', { text: h })))),
+          el('tbody', d.days.map((x) => el(`tr${x.day === sel ? '.rank-1' : ''}`, [
+            el('td', el('a', { href: `#/reports/${x.day}`, text: x.day })), el('td', { text: x.exams }),
+            el('td', { text: num(x.registered) }), el('td', { text: num(x.spot) }), el('td', { text: num(x.pushed) }),
+            el('td', { text: num(x.started) }), el('td', el('b', { text: num(x.submitted) })), el('td', { text: num(x.auto_submitted) }),
+            el('td', { text: num(x.ai_students) }), el('td', el('b', { text: rupees(x.ai_inr) })), el('td', { text: rupees(x.ai_per_student_inr) }),
+            el('td.small', { text: x.usd_inr }), el('td.small', { text: x.otp_sent || x.otp_failed ? `${x.otp_sent} sent${x.otp_failed ? ` · ${x.otp_failed} failed` : ''}` : '—' }),
+          ]))),
+        ])) : el('p.muted', { text: 'Nothing recorded yet.' }),
+      ]),
+      el('div', { id: 'dayBox' }, [el('div.row', [el('span.spinner.dark'), el('span.muted', { text: 'Loading the day…' })])]),
+    );
+    const r = await api(`/api/admin/reports/day?date=${sel}`);
+    const t = r.totals;
+    const otpQ = el('input', { type: 'text', placeholder: 'Application no, email or mobile', maxlength: 80 });
+    const otpBox = el('div');
+    const showOtp = handle(async (q) => {
+      const o = await api(`/api/admin/reports/otp?${q ? `q=${encodeURIComponent(q)}` : `date=${sel}`}`);
+      const label = { sent: 'Sent', failed: 'FAILED', too_soon: 'Asked again within 1 min (refused)' };
+      clear(otpBox).append(o.rows.length ? el('div.table-wrap', el('table.table', [
+        el('thead', el('tr', ['Time (IST)', 'Exam', 'Candidate', 'Application No', 'Sent to', 'Result', 'Exam status'].map((h) => el('th', { text: h })))),
+        el('tbody', o.rows.map((x) => el('tr', [
+          el('td.small', { text: x.at_ist }), el('td.small', { text: x.code || '' }), el('td', { text: x.full_name || '' }), el('td', { text: x.application_no || '' }),
+          el('td.small', { text: x.channel === 'sms' ? x.mobile : x.channel === 'email+sms' ? `${x.email} / ${x.mobile}` : x.email }),
+          el('td', [el(`span.badge.${x.outcome === 'sent' ? 'approved' : x.outcome === 'failed' ? 'red' : 'pending'}`, { text: label[x.outcome] || x.outcome }),
+            x.error ? el('div.small.muted', { text: x.error }) : null]),
+          el('td.small', { text: x.attempt ? x.attempt.replace('_', ' ') : 'not started' }),
+        ]))),
+      ])) : el('p.muted', { text: q ? 'No login codes asked by this candidate.' : 'No login codes asked on this day.' }));
+    });
+    otpQ.addEventListener('keydown', (e) => { if (e.key === 'Enter') showOtp(otpQ.value.trim()); });
+    const box = $('#dayBox');
+    if (!box) return;
+    clear(box).append(
+      el('div.card', [
+        el('div.card-title', [el('h3', { text: `Day: ${sel}` }), el('div.row', [
+          picker,
+          el('a.btn.sm', { href: `/api/admin/reports/day.csv?date=${sel}`, text: '⬇ All results of this day' }),
+        ])]),
+        el('div.stat-grid.mb', [
+          stat(num(t.registered), 'Registered', ''), stat(num(t.spot), 'Spot registrations', 'amber'), stat(num(t.pushed), 'Edmission pushed', ''),
+          stat(num(t.started), 'Started', ''), stat(num(t.submitted), 'Submitted', 'green'), stat(num(t.auto_submitted), 'Auto-submitted', 'red'),
+          stat(rupees(t.ai_inr), `AI cost ($1 = ₹${r.usd_inr})`, 'green'), stat(rupees(t.ai_per_student_inr), `Per AI student (${num(t.ai_students)})`, ''),
+        ]),
+        r.exams.length ? el('div.table-wrap', el('table.table', [
+          el('thead', el('tr', ['Exam', 'Registered', 'Spot', 'Edmission pushed', 'Started', 'Submitted', 'Auto-submitted', 'Average / Top', 'AI students', 'AI cost', 'Per student', ''].map((h) => el('th', { text: h })))),
+          el('tbody', r.exams.map((x) => el('tr', [
+            el('td', [el('a', { href: `#/test/${x.test_id}`, text: x.name }), el('div.small.muted', { text: `${x.exam_code || ''}${x.edmission ? ' · Edmission online' : ''}` })]),
+            el('td', { text: num(x.registered) }), el('td', { text: num(x.spot) }), el('td', { text: num(x.pushed) }), el('td', { text: num(x.started) }),
+            el('td', el('b', { text: num(x.submitted) })), el('td', { text: num(x.auto_submitted) }),
+            el('td.small', { text: x.submitted ? `${x.avg_score} / ${x.top_score}${x.max_score ? ` (of ${x.max_score})` : ''}` : '—' }),
+            el('td', { text: num(x.ai_students) }), el('td', el('b', { text: rupees(x.ai_inr) })), el('td', { text: rupees(x.ai_per_student_inr) }),
+            el('td', x.submitted ? el('a.btn.secondary.sm', { href: `/api/admin/reports/day.csv?date=${sel}&test_id=${x.test_id}`, text: '⬇ Results' }) : null),
+          ]))),
+        ])) : el('p.muted', { text: 'Nothing happened on this day.' }),
+        el('p.small.muted', { text: `Registered = candidates who registered themselves that day (list, walk-in and spot); Edmission pushed = candidates sent by the CRM that day. Started and Submitted count exams begun and finished that day. Dollar rate for this day: ₹${r.usd_inr} (${r.fx_source}).` }),
+      ]),
+      el('div.card', [
+        el('div.card-title', [el('h3', { text: 'Login codes (Edmission online exams)' }), el('div.row', [otpQ,
+          el('button.btn.secondary.sm', { type: 'button', text: 'Find candidate', onclick: () => showOtp(otpQ.value.trim()) }),
+          el('button.btn.secondary.sm', { type: 'button', text: `All on ${sel}`, onclick: () => { otpQ.value = ''; showOtp(''); } })])]),
+        el('p.small.muted', { text: `${t.otp_sent} codes sent, ${t.otp_failed} failed, ${t.otp_too_soon} refused because the candidate asked again within a minute. Codes go by email; check the candidate's Spam / Junk folder if one is not received.` }),
+        otpBox,
+      ]),
+    );
+    showOtp('');
   }
 
   async function tabProctoring(t, body) {
@@ -1619,7 +1705,7 @@ Columns needed: ${cols}` });
         el('h3', { text: 'Google Gemini' }),
         el('p.small.muted', ['Get a key from ', el('a', { href: 'https://aistudio.google.com/apikey', target: '_blank', rel: 'noopener', text: 'Google AI Studio' }), '. It is stored encrypted on the server and never sent to browsers.']),
         el('div', { text: s.gemini_configured ? `Status: configured (${s.gemini_key_hint}, from ${s.gemini_key_source === 'env' ? '.env file' : 'admin settings'})` : 'Status: not configured', class: s.gemini_configured ? 'alert success' : 'alert warn' }),
-        el('div.grid-3', [field('API key', key, 'Leave blank to keep the current key'), field('Model', model, 'e.g. gemini-3.8-flash or gemini-3.1-pro-preview'), field('Dollar rate (₹ per $1)', rate, 'Used for every rupee figure in AI Usage & Cost and proctoring reports')]),
+        el('div.grid-3', [field('API key', key, 'Leave blank to keep the current key'), field('Model', model, 'e.g. gemini-3.8-flash or gemini-3.1-pro-preview'), field('Fallback dollar rate (₹ per $1)', rate, 'The rate is fetched automatically every day (today ₹' + s.fx_today.usd_inr + ', ' + s.fx_today.source + '). This value is used only for days with no fetched rate.')]),
         el('div.row', [save, test, s.gemini_key_source === 'admin' ? el('button.btn.danger', { type: 'button', text: 'Remove stored key', onclick: handle(async () => {
           await api('/api/admin/settings', { method: 'PUT', body: { gemini_key: '' } }); route();
         }) }) : null]),

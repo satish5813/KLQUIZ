@@ -44,6 +44,7 @@ const traffic = require('./traffic');
 
 seed();
 require('./crm').startWorker();
+require('./fx').start(); // daily dollar rate for the AI cost reports
 
 const app = express();
 app.disable('x-powered-by');

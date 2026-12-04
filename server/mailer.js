@@ -53,7 +53,7 @@ async function sendSms(mobile, message) {
   if (!res.ok) throw new Error(`SMS gateway HTTP ${res.status}`);
 }
 
-// Sends the code on every configured channel; resolves with the channels that worked.
+// Sends the code on every configured channel; resolves with the channels that worked and the errors of the others.
 async function sendOtp({ email, mobile, name, exam, otp }) {
   const ch = channels();
   const sent = [];
@@ -72,7 +72,7 @@ async function sendOtp({ email, mobile, name, exam, otp }) {
     } catch (e) { errors.push(`sms: ${e.message}`); }
   }
   if (errors.length) console.error('otp delivery:', errors.join('; '));
-  return sent;
+  return { sent, errors };
 }
 
 module.exports = { sendOtp, sendEmail, channels, smtpConfig, smsConfig };

@@ -311,6 +311,39 @@ CREATE TABLE IF NOT EXISTS crm_log (
 );
 CREATE INDEX IF NOT EXISTS idx_crm_log_at ON crm_log(at);`);
 
+// Login codes (CRM exams): every request for a code and what happened to it, so the helpdesk can answer
+// "I did not get my code". outcome: 'sent' (channel says where), 'failed' (error says why) or 'too_soon'.
+// otp_prev_hash keeps the previous code valid until it expires: an email that arrives late after the
+// candidate asked again must still work.
+db.exec(`CREATE TABLE IF NOT EXISTS otp_log (
+  id INTEGER PRIMARY KEY,
+  at TEXT NOT NULL,
+  test_id INTEGER NOT NULL,
+  student_id INTEGER NOT NULL,
+  outcome TEXT NOT NULL,
+  channel TEXT NOT NULL DEFAULT '',
+  error TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_otp_log_at ON otp_log(at);
+CREATE INDEX IF NOT EXISTS idx_otp_log_student ON otp_log(student_id, id);`);
+if (!db.prepare('PRAGMA table_info(students)').all().some((c) => c.name === 'otp_prev_hash')) {
+  db.exec('ALTER TABLE students ADD COLUMN otp_prev_hash TEXT; ALTER TABLE students ADD COLUMN otp_prev_expires TEXT;');
+}
+
+// When the candidate registered (date-wise reports). created_at is when the row was made, which for a student list
+// or spot number is the upload time. Earlier registrations are filled in from the best record there is: the start
+// of the exam for list candidates, else the row's creation time.
+if (!db.prepare('PRAGMA table_info(students)').all().some((c) => c.name === 'registered_at')) {
+  db.exec(`ALTER TABLE students ADD COLUMN registered_at TEXT;
+    UPDATE students SET registered_at = CASE
+      WHEN listed = 1 THEN COALESCE((SELECT a.started_at FROM attempts a WHERE a.student_id = students.id), strftime('%Y-%m-%dT%H:%M:%fZ', created_at))
+      ELSE strftime('%Y-%m-%dT%H:%M:%fZ', created_at) END
+    WHERE reg_ip IS NOT NULL OR crm_id IS NOT NULL;`);
+}
+
+// US dollar → rupee rate per day (IST), fetched automatically (server/fx.js). Each day's AI cost uses that day's rate.
+db.exec('CREATE TABLE IF NOT EXISTS fx_rates (day TEXT PRIMARY KEY, usd_inr REAL NOT NULL, source TEXT NOT NULL, fetched_at TEXT NOT NULL)');
+
 const all = (sql, ...p) => db.prepare(sql).all(...p);
 const get = (sql, ...p) => db.prepare(sql).get(...p);
 const run = (sql, ...p) => db.prepare(sql).run(...p);
