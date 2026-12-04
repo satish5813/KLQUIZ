@@ -357,6 +357,20 @@ if (!db.prepare('PRAGMA table_info(tests)').all().some((c) => c.name === 'date_g
 }
 
 // US dollar → rupee rate per day (IST), fetched automatically (server/fx.js). Each day's AI cost uses that day's rate.
+// Meter for Gemini work other than proctoring: question generation, difficulty labels, syllabus drafts.
+db.exec(`CREATE TABLE IF NOT EXISTS ai_gen_usage (
+  id INTEGER PRIMARY KEY,
+  at TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  exam_code TEXT NOT NULL DEFAULT '',
+  subject TEXT NOT NULL DEFAULT '',
+  model TEXT NOT NULL,
+  tokens_in INTEGER NOT NULL,
+  tokens_out INTEGER NOT NULL,
+  cost_usd REAL NOT NULL,
+  questions INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_ai_gen_at ON ai_gen_usage(at);`);
 db.exec('CREATE TABLE IF NOT EXISTS fx_rates (day TEXT PRIMARY KEY, usd_inr REAL NOT NULL, source TEXT NOT NULL, fetched_at TEXT NOT NULL)');
 
 const all = (sql, ...p) => db.prepare(sql).all(...p);

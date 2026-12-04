@@ -1463,7 +1463,26 @@ Columns needed: ${cols}` });
             el('td', { text: num(x.tokens_in) }), el('td', { text: num(x.tokens_out) }), el('td.small', { text: '₹' + x.usd_inr }), el('td', el('b', { text: rupees(x.cost_inr) })), el('td', { text: rupees(x.per_student_inr) })]))),
         ])) : el('p.muted', { text: '—' }),
       ]),
+      genCard(r.generation),
     );
+  }
+  // Meter of Gemini work other than proctoring: question bank generation, difficulty labels, syllabus drafts.
+  function genCard(g) {
+    if (!g) return null;
+    const t = g.totals;
+    const genInr = g.rows.filter((x) => x.kind === 'question_generation').reduce((m, x) => m + x.cost_inr, 0);
+    return el('div.card', [
+      el('h3', { text: 'Question bank (AI generation)' }),
+      el('p.small.muted', { text: `Model ${g.model}: $${g.price_in} per million input tokens, $${g.price_out} per million output tokens (thinking included). Each day at that day's dollar rate.` }),
+      el('div.stat-grid.mb', [stat(rupees(t.cost_inr), 'Generation cost', 'green'), stat(num(t.questions), 'Questions added', ''),
+        stat(t.questions ? rupees(genInr / t.questions) : '—', 'Per question', ''), stat(num(t.calls), 'Gemini calls', '')]),
+      g.rows.length ? el('div.table-wrap', el('table.table', [
+        el('thead', el('tr', ['Day', 'Work', 'Exam', 'Subject', 'Calls', 'Input tokens', 'Output tokens', 'Questions added', 'Cost', 'Per question'].map((h) => el('th', { text: h })))),
+        el('tbody', g.rows.map((x) => el('tr', [el('td', { text: x.day }), el('td', { text: x.kind_label }), el('td', { text: x.exam_code || '—' }), el('td', { text: x.subject || '—' }),
+          el('td', { text: num(x.calls) }), el('td', { text: num(x.tokens_in) }), el('td', { text: num(x.tokens_out) }), el('td', { text: x.questions ? num(x.questions) : '—' }),
+          el('td', el('b', { text: rupees(x.cost_inr) })), el('td', { text: x.per_question_inr === null ? '—' : rupees(x.per_question_inr) })]))),
+      ])) : el('p.muted', { text: 'Nothing generated since the meter was switched on.' }),
+    ]);
   }
 
   // ----- date-wise reports (IST days) -----

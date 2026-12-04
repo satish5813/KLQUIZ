@@ -1,6 +1,6 @@
 // Google Gemini integration: question generation and syllabus drafting.
 const crypto = require('crypto');
-const { get } = require('./db');
+const { get, run } = require('./db');
 const { decrypt, fail } = require('./security');
 const { repairEscapes, checkMath, isSmiles, cleanDiagram } = require('./content');
 
@@ -15,7 +15,26 @@ function getConfig() {
   return { key, model };
 }
 
-async function callGemini(prompt, { schema, temperature = 0.7, timeoutMs = 180000 } = {}) {
+// USD per million tokens (thinking tokens are billed as output). Gemini 3.8 Flash is on an introductory price until
+// 31 Dec 2026 and doubles from 1 Jan 2027; GEN_PRICE_IN / GEN_PRICE_OUT override for any other model.
+function pricePerM(model, at = new Date()) {
+  if (process.env.GEN_PRICE_IN && process.env.GEN_PRICE_OUT) return [Number(process.env.GEN_PRICE_IN), Number(process.env.GEN_PRICE_OUT)];
+  if (/flash-lite/.test(model)) return [0.25, 1.5];
+  const intro = at < new Date('2027-01-01T00:00:00Z');
+  return intro ? [0.75, 3.75] : [1.5, 7.5];
+}
+// One row per call in ai_gen_usage (the meter on the AI Usage page). Never fails the caller.
+function meterCall(model, usage, meter) {
+  try {
+    const tin = Number(usage?.promptTokenCount) || 0;
+    const tout = (Number(usage?.candidatesTokenCount) || 0) + (Number(usage?.thoughtsTokenCount) || 0);
+    const [pin, pout] = pricePerM(model);
+    return run('INSERT INTO ai_gen_usage (at, kind, exam_code, subject, model, tokens_in, tokens_out, cost_usd, questions) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      new Date().toISOString(), meter.kind || 'other', meter.exam_code || '', meter.subject || '', model, tin, tout, (tin * pin + tout * pout) / 1e6, meter.questions || 0).lastInsertRowid;
+  } catch { return null; }
+}
+
+async function callGemini(prompt, { schema, temperature = 0.7, timeoutMs = 180000, meter = {} } = {}) {
   const { key, model } = getConfig();
   if (!key) fail(400, 'Gemini API key is not configured. Add it in Admin → Settings.');
   if (!/^[\w.-]+$/.test(model)) fail(400, 'Invalid Gemini model name');
@@ -46,6 +65,7 @@ async function callGemini(prompt, { schema, temperature = 0.7, timeoutMs = 18000
   }
 
   const json = await res.json().catch(() => ({}));
+  if (json && json.usageMetadata) meter.rowId = meterCall(model, json.usageMetadata, meter);
   if (!res.ok) {
     const msg = json?.error?.message || `HTTP ${res.status}`;
     fail(502, `Gemini error: ${msg}`);
@@ -121,7 +141,7 @@ function cleanQuestion(q) {
  * Generates `count` validated MCQs in batches. `existing` holds question texts already
  * in the bank so Gemini is steered away from duplicates and exact repeats are dropped.
  */
-async function generateQuestions({ examName, subject, syllabus, count, difficulty, focus, existing = [] }) {
+async function generateQuestions({ examName, subject, syllabus, count, difficulty, focus, existing = [], examCode = '' }) {
   const seen = new Set(existing.map(norm));
   const out = [];
   const rejected = [];
@@ -169,7 +189,7 @@ ${avoid ? `Do not repeat or paraphrase these existing questions:\n${avoid}\n` : 
 
     let raw;
     try {
-      raw = await callGemini(prompt, { schema: QUESTION_SCHEMA, temperature: 0.7 });
+      raw = await callGemini(prompt, { schema: QUESTION_SCHEMA, temperature: 0.7, meter: { kind: 'question_generation', exam_code: examCode, subject } });
     } catch (e) {
       // One blocked (e.g. RECITATION) or timed-out batch shouldn't lose the whole request; try another batch.
       // Configuration errors (missing key, bad model) are not retried.
@@ -196,7 +216,7 @@ ${avoid ? `Do not repeat or paraphrase these existing questions:\n${avoid}\n` : 
 }
 
 // Labels existing questions easy/medium/hard (for imports, manual questions and older bank entries).
-async function classifyDifficulty(questions, examName) {
+async function classifyDifficulty(questions, examName, examCode = '') {
   const out = [];
   for (let i = 0; i < questions.length; i += 20) {
     const chunk = questions.slice(i, i + 20);
@@ -209,7 +229,7 @@ Rate the difficulty of each question for that audience:
 Questions:
 ${list}`;
     const raw = await callGemini(prompt, {
-      temperature: 0,
+      temperature: 0, meter: { kind: 'difficulty_labels', exam_code: examCode },
       schema: { type: 'ARRAY', items: { type: 'OBJECT', properties: { id: { type: 'INTEGER' }, difficulty: { type: 'STRING', enum: ['easy', 'medium', 'hard'] } }, required: ['id', 'difficulty'] } },
     });
     let arr = [];
@@ -220,17 +240,17 @@ ${list}`;
   return out;
 }
 
-async function suggestSyllabus({ examName, departments, subject, questionCount }) {
+async function suggestSyllabus({ examName, departments, subject, questionCount, examCode = '' }) {
   const prompt = `Draft a concise syllabus for the "${subject}" section of "${examName}", a KL University (India) entrance examination for admission to ${departments || 'undergraduate programmes'}. The section has ${questionCount} multiple-choice questions.
 Base it on the standard Indian curriculum level appropriate for these candidates.
 Return plain text only: a comma-separated list of 10-25 topics grouped as "Unit name: topic, topic; Unit name: topic, topic". No Markdown, no numbering, under 900 characters.`;
-  const text = await callGemini(prompt, { temperature: 0.4, timeoutMs: 60000 });
+  const text = await callGemini(prompt, { temperature: 0.4, timeoutMs: 60000, meter: { kind: 'syllabus', exam_code: examCode, subject } });
   return text.replace(/[*#`]/g, '').trim().slice(0, 4000);
 }
 
 async function testConnection() {
-  const t = await callGemini('Reply with the single word OK.', { temperature: 0, timeoutMs: 30000 });
+  const t = await callGemini('Reply with the single word OK.', { temperature: 0, timeoutMs: 30000, meter: { kind: 'connection_test' } });
   return t.trim().slice(0, 50);
 }
 
-module.exports = { generateQuestions, classifyDifficulty, suggestSyllabus, testConnection, getConfig };
+module.exports = { generateQuestions, classifyDifficulty, suggestSyllabus, testConnection, getConfig, pricePerM };

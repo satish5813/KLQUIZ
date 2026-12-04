@@ -590,7 +590,7 @@ router.post('/tests/:id/sections/:sid/syllabus', async (req, res) => {
   const s = get('SELECT * FROM test_sections WHERE id = ? AND test_id = ?', v.int(req.params.sid, 'Section', { min: 1 }), t.id) || fail(404, 'Section not found');
   const tpl = get('SELECT * FROM exam_templates WHERE id = ?', t.template_id);
   const syllabus = await gemini.suggestSyllabus({
-    examName: tpl ? `${tpl.code} (${tpl.name})` : t.name, departments: tpl?.departments, subject: s.name, questionCount: s.question_count,
+    examName: tpl ? `${tpl.code} (${tpl.name})` : t.name, departments: tpl?.departments, subject: s.name, questionCount: s.question_count, examCode: t.exam_code,
   });
   res.json({ syllabus });
 });
@@ -699,7 +699,7 @@ router.post('/questions/classify', async (req, res) => {
   const ids = (Array.isArray(req.body.ids) ? req.body.ids : []).map((x) => v.int(x, 'id', { min: 1 })).slice(0, 300);
   if (!ids.length) fail(400, 'Select at least one question');
   const qs = all(`SELECT id, subject, exam_code, text, options FROM questions WHERE id IN (${ids.map(() => '?').join(',')})`, ...ids).map(parseQ);
-  const labels = await gemini.classifyDifficulty(qs, qs[0]?.exam_code || 'KL entrance exam');
+  const labels = await gemini.classifyDifficulty(qs, qs[0]?.exam_code || 'KL entrance exam', qs[0]?.exam_code || '');
   tx(() => labels.forEach((l) => run('UPDATE questions SET difficulty = ? WHERE id = ?', l.difficulty, l.id)));
   const count = (d) => labels.filter((l) => l.difficulty === d).length;
   res.json({ updated: labels.length, easy: count('easy'), medium: count('medium'), hard: count('hard') });
@@ -747,6 +747,7 @@ router.post('/questions/generate', genLimiter, async (req, res) => {
     difficulty: difficulty === 'mixed' ? 'a mix of easy (30%), medium (50%) and hard (20%)' : difficulty,
     focus,
     existing,
+    examCode,
   });
   const ids = tx(() => qs.map((q) => insertQuestion({
     ...q,
@@ -757,6 +758,9 @@ router.post('/questions/generate', genLimiter, async (req, res) => {
     diagram: q.diagram ? JSON.stringify(q.diagram) : null,
     status: autoApprove ? 'approved' : 'pending',
   }, 'gemini')));
+  // The meter rows of this request carry the number of questions it added (on the last row of the run).
+  const last = get("SELECT id FROM ai_gen_usage WHERE kind = 'question_generation' AND exam_code = ? AND subject = ? ORDER BY id DESC LIMIT 1", examCode, s.name);
+  if (last && ids.length) run('UPDATE ai_gen_usage SET questions = questions + ? WHERE id = ?', ids.length, last.id);
   res.json({ requested: count, generated: ids.length, rejected: rejected.length, ids });
 });
 
@@ -1114,8 +1118,17 @@ router.get('/ai-usage', (req, res) => {
     .map((r) => ({ ...r, usd_inr: fx.rateOn(r.day), cost_inr: inr(r.cost_usd, r.day), per_student_inr: r.students ? r2(inr(r.cost_usd, r.day) / r.students) : 0 }));
   const tot = get('SELECT COUNT(*) calls, COALESCE(SUM(tokens_in), 0) tokens_in, COALESCE(SUM(tokens_out), 0) tokens_out, COALESCE(SUM(cost_usd), 0) cost_usd FROM ai_usage');
   const fxNow = fx.today();
+  // Question bank and other Gemini work (not proctoring), from the generation meter.
+  const KIND = { question_generation: 'Question generation', difficulty_labels: 'Difficulty labels', syllabus: 'Syllabus drafts', connection_test: 'Connection test' };
+  const genRows = all(`SELECT date(datetime(at), '+330 minutes') day, kind, exam_code, subject, model, COUNT(*) calls, SUM(tokens_in) tokens_in, SUM(tokens_out) tokens_out,
+      SUM(cost_usd) cost_usd, SUM(questions) questions FROM ai_gen_usage GROUP BY day, kind, exam_code, subject, model ORDER BY day DESC, kind, exam_code, subject`)
+    .map((x) => ({ ...x, kind_label: KIND[x.kind] || x.kind, cost_inr: inr(x.cost_usd, x.day), per_question_inr: x.questions ? r2(inr(x.cost_usd, x.day) / x.questions) : null }));
+  const genTot = genRows.reduce((m, x) => ({ calls: m.calls + x.calls, tokens_in: m.tokens_in + x.tokens_in, tokens_out: m.tokens_out + x.tokens_out,
+    cost_inr: r2(m.cost_inr + x.cost_inr), questions: m.questions + x.questions }), { calls: 0, tokens_in: 0, tokens_out: 0, cost_inr: 0, questions: 0 });
+  const [pin, pout] = gemini.pricePerM(gemini.getConfig().model);
   res.json({ model: proctor.MODEL, usd_inr: fxNow.usd_inr, fx: fxNow,
-    totals: { ...tot, cost_inr: r2(perDay.reduce((m, d) => m + d.cost_inr, 0)) }, per_test: perTest, per_day: perDay });
+    totals: { ...tot, cost_inr: r2(perDay.reduce((m, d) => m + d.cost_inr, 0)) }, per_test: perTest, per_day: perDay,
+    generation: { model: gemini.getConfig().model, price_in: pin, price_out: pout, totals: genTot, rows: genRows } });
 });
 
 // Per-student ledger for one exam (CSV), including students whose attempt was later reset.
