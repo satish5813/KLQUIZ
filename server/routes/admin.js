@@ -13,6 +13,7 @@ const {
 const { DEFAULT_INSTRUCTIONS, bankCode } = require('../seed');
 const proctor = require('../proctor');
 const fx = require('../fx');
+const sched = require('../schedule');
 const crm = require('../crm');
 const mailer = require('../mailer');
 const { readStudentSheet } = require('../sheet');
@@ -111,6 +112,7 @@ router.get('/stats', (req, res) => {
         (SELECT COUNT(*) FROM students s WHERE s.test_id = t.id) AS students,
         (SELECT COUNT(*) FROM attempts a WHERE a.test_id = t.id AND a.status = 'submitted') AS submitted
       FROM tests t WHERE t.hidden = 0 ORDER BY t.id DESC LIMIT 8`),
+    upcoming: sched.upcoming(7),
   });
 });
 
@@ -324,6 +326,7 @@ router.put('/tests/:id', (req, res) => {
   }
   if (b.reg_close_at !== undefined) fields.reg_close_at = v.isoDate(b.reg_close_at, 'Registration closes');
   if (b.face_match !== undefined) fields.face_match = b.face_match ? 1 : 0;
+  if (b.date_gate !== undefined) fields.date_gate = b.date_gate ? 1 : 0;
   if (fields.registration_mode === 'crm' && !(fields.public_code ?? t.public_code)) fail(400, 'Set the CRM exam code (e.g. KLEEE-2027-S2) for a CRM exam');
   if (fields.reg_close_at && fields.end_at && fields.reg_close_at > fields.end_at) fail(400, 'Registration must close before the exam window closes');
   if (fields.public_code && get('SELECT 1 FROM tests WHERE public_code = ? AND id <> ?', fields.public_code, t.id)) fail(409, 'That CRM exam code is already used by another test');
@@ -415,6 +418,12 @@ function parseStudentList(body) {
   const idx = {};
   head.forEach((hd, i) => {
     if (/father|mother|parent|guardian/i.test(hd)) return;
+    // Schedule / profile columns first, so "EXAM CENTER COLLEGE NAME" or "MANAGER NAME" is not taken for the name.
+    if (!LIST_COLS.application_no.test(hd) && !LIST_COLS.hall_ticket_no.test(hd) && !sched.NOT_PROFILE.test(hd)) {
+      const k = Object.keys(sched.PROFILE_COLS).find((x) => sched.PROFILE_COLS[x].test(hd));
+      if (k) { if (idx[k] === undefined) idx[k] = i; return; }
+    }
+    if (/manager|college|cent(er|re)|address|empl/i.test(hd)) return;
     for (const [k, re] of Object.entries(LIST_COLS)) {
       if (idx[k] === undefined && re.test(hd) && !(k === 'full_name' && /appl|hall|mail/i.test(hd))) { idx[k] = i; break; }
     }
@@ -463,13 +472,27 @@ router.post('/tests/:id/students/import', (req, res) => {
         if (get('SELECT 1 FROM students WHERE test_id = ? AND email = ? AND id IS NOT ?', t.id, emailKey, cur ? cur.id : null)) fail(409, `Email ${emailKey} is already used by another student of this exam`);
         if (hallNo && get('SELECT 1 FROM students WHERE test_id = ? AND hall_ticket_no = ? AND id IS NOT ?', t.id, hallNo, cur ? cur.id : null)) fail(409, `Hall ticket ${hallNo} is already used by another student of this exam`);
         if (byNumber) allowed.push(appNo);
+        // Schedule and profile (empty when the sheet has no such column).
+        const examDate = idx.exam_date === undefined ? '' : sched.parseExamDate(val(r, 'exam_date'));
+        if (idx.exam_date !== undefined && val(r, 'exam_date') && !examDate) fail(400, `Exam date "${val(r, 'exam_date').slice(0, 20)}" could not be read (use DD-MM-YYYY)`);
+        const prof = {
+          exam_date: examDate || null, exam_slot: sched.cleanSlot(val(r, 'exam_slot')) || null,
+          ...Object.fromEntries(['centre', 'state', 'district', 'city', 'zone', 'college', 'manager', 'course', 'pincode'].map((k) => [k, sched.clean(val(r, k)) || null])),
+        };
+        const pk = Object.keys(prof);
         if (cur) {
-          if (!cur.listed || cur.reg_ip) { skipped.push({ line: r.line, key, reason: 'already registered (kept as it is)' }); continue; }
-          run('UPDATE students SET full_name = ?, email = ?, mobile = ?, hall_ticket_no = ? WHERE id = ?', name, emailKey, mob, hallNo || null, cur.id);
+          if (!cur.listed || cur.reg_ip) {
+            // Already registered: keep the candidate, but take the schedule from the new list.
+            run(`UPDATE students SET ${pk.map((k) => `${k} = COALESCE(?, ${k})`).join(', ')} WHERE id = ?`, ...pk.map((k) => prof[k]), cur.id);
+            skipped.push({ line: r.line, key, reason: 'already registered (kept as it is; schedule updated)' });
+            continue;
+          }
+          run(`UPDATE students SET full_name = ?, email = ?, mobile = ?, hall_ticket_no = ?, ${pk.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`,
+            name, emailKey, mob, hallNo || null, ...pk.map((k) => prof[k]), cur.id);
           updated++;
         } else {
-          run(`INSERT INTO students (test_id, full_name, address, email, mobile, parent_mobile, application_no, hall_ticket_no, reg_ip, listed)
-               VALUES (?, ?, '', ?, ?, '', ?, ?, NULL, 1)`, t.id, name, emailKey, mob, appNo || null, hallNo || null);
+          run(`INSERT INTO students (test_id, full_name, address, email, mobile, parent_mobile, application_no, hall_ticket_no, reg_ip, listed, ${pk.join(', ')})
+               VALUES (?, ?, '', ?, ?, '', ?, ?, NULL, 1, ${pk.map(() => '?').join(', ')})`, t.id, name, emailKey, mob, appNo || null, hallNo || null, ...pk.map((k) => prof[k]));
           added++;
         }
       } catch (e) {
@@ -485,7 +508,9 @@ router.post('/tests/:id/students/import', (req, res) => {
   const fresh = get('SELECT app_allowlist FROM tests WHERE id = ?', t.id).app_allowlist;
   res.json({ added, updated, skipped: skipped.slice(0, 200), skipped_count: skipped.length, rows: rows.length,
     allowed: fresh ? fresh.split('\n').length : 0, allowlist: fresh,
-    listed: get('SELECT COUNT(*) c FROM students WHERE test_id = ? AND listed = 1', t.id).c });
+    listed: get('SELECT COUNT(*) c FROM students WHERE test_id = ? AND listed = 1', t.id).c,
+    columns: Object.keys(sched.PROFILE_COLS).filter((k) => idx[k] !== undefined),
+    schedule: sched.scheduleOf(t.id).map((x) => ({ day: x.day, label: x.label, slot: x.slot, centre: x.centre, listed: x.listed })) });
 });
 // Removes the uploaded candidates who have not registered yet (to upload a corrected list).
 router.delete('/tests/:id/students/listed', (req, res) => {
@@ -774,9 +799,49 @@ router.get('/tests/:id/students', (req, res) => {
   finalizeExpired(t.id);
   res.json(all(`SELECT s.id, s.full_name, s.address, s.email, s.mobile, s.parent_mobile, s.created_at, s.reg_ip, s.listed,
       s.crm_id, s.application_no, s.hall_ticket_no, s.spot, s.taxonomy, s.payment_at, s.revoked, s.face_status, s.face_tries, s.photo_file IS NOT NULL AS has_photo, s.face_file IS NOT NULL AS has_face_photo,
+      s.exam_date, s.exam_slot, s.centre, s.state, s.district,
       a.id AS attempt_id, a.status AS attempt_status, a.started_at, a.submitted_at, a.score, a.violations, a.camera,
       (SELECT COUNT(*) FROM admin_actions x WHERE x.student_id = s.id AND x.action = 'retake') AS retakes
     FROM students s LEFT JOIN attempts a ON a.student_id = s.id WHERE s.test_id = ? ORDER BY s.id DESC`, t.id));
+});
+
+// Schedule of one exam (dates / slots / centres from the uploaded list) and what happened each day.
+router.get('/tests/:id/schedule', (req, res) => {
+  const t = loadTest(req.params.id);
+  finalizeExpired(t.id);
+  const daily = reportRows().filter((r) => r.test_id === t.id).sort((x, y) => (x.day < y.day ? 1 : -1))
+    .map((r) => ({ ...r, avg_score: r.avg_score === null ? null : r2(r.avg_score), ai_per_student_inr: r.ai_students ? r2(r.ai_inr / r.ai_students) : 0 }));
+  res.json({ today: sched.istToday(), date_gate: !!t.date_gate, has_schedule: sched.hasSchedule(t.id), schedule: sched.scheduleOf(t.id), daily });
+});
+
+// Candidates of one schedule cell (date, slot, centre); '-' = not given. Excel with ?format=xlsx.
+router.get('/tests/:id/schedule/candidates', (req, res) => {
+  const t = loadTest(req.params.id);
+  const q = (k) => String(req.query[k] ?? '');
+  const conds = ['s.test_id = ?', 's.revoked = 0'];
+  const args = [t.id];
+  for (const [k, col] of [['day', 's.exam_date'], ['slot', "COALESCE(NULLIF(s.exam_slot, ''), '')"], ['centre', "COALESCE(NULLIF(s.centre, ''), '')"]]) {
+    if (req.query[k] === undefined) continue;
+    if (k === 'day' && (q(k) === '' || q(k) === '-')) { conds.push('s.exam_date IS NULL'); continue; }
+    if (k === 'day') isDay(q(k));
+    conds.push(`${col} = ?`); args.push(q(k) === '-' ? '' : q(k).slice(0, 200));
+  }
+  const now = new Date().toISOString();
+  const rows = all(`SELECT s.id, s.full_name, s.application_no, s.hall_ticket_no, s.email, s.mobile, s.spot, s.reg_ip IS NOT NULL registered, s.exam_date, s.exam_slot,
+      s.centre, s.state, s.district, s.city, s.college, s.manager, a.status, a.started_at, a.submitted_at, a.score, a.correct, a.wrong, a.unanswered, a.violations,
+      a.submit_reason, a.camera, a.deadline_at FROM students s LEFT JOIN attempts a ON a.student_id = s.id
+    WHERE ${conds.join(' AND ')} ORDER BY a.score DESC, s.full_name`, ...args)
+    .map((r) => ({ ...r, email: shownEmail(r.email).startsWith('list:') ? '' : shownEmail(r.email),
+      state_now: r.status === 'submitted' ? 'Submitted' : r.status === 'in_progress' ? (r.deadline_at > now ? 'Writing' : 'Time over') : r.registered ? 'Registered, not started'
+        : r.exam_date && r.exam_date < sched.istToday() ? 'Absent' : 'Not registered yet' }));
+  if (req.query.format === 'xlsx') {
+    return sendCsv(res, `${t.exam_code}_${t.name}_${q('day') || 'all'}_candidates.csv`,
+      ['Name', 'Application No', 'Hall Ticket No', 'Type', 'Exam date', 'Slot', 'Centre', 'State', 'District', 'City', 'College', 'Manager', 'Status', 'Score', 'Correct', 'Wrong', 'Unanswered', 'Violations', 'Submitted by', 'Camera', 'Started (IST)', 'Submitted (IST)'],
+      rows.map((r) => [r.full_name, r.application_no || '', r.hall_ticket_no || '', r.spot ? 'Spot' : 'List', r.exam_date || '', r.exam_slot || '', r.centre || '', r.state || '', r.district || '', r.city || '',
+        r.college || '', r.manager || '', r.state_now, r.score, r.correct, r.wrong, r.unanswered, r.violations, r.submit_reason || '', r.status ? (r.camera === 'none' ? 'no camera' : r.camera === 'lost' ? 'camera lost' : 'camera') : '',
+        istTime(r.started_at), istTime(r.submitted_at)]));
+  }
+  res.json({ rows });
 });
 
 // Live counts for the test's Dashboard tab: on the list, registered, started, writing now, submitted, with / without
@@ -1181,7 +1246,14 @@ const csvCell = (val) => {
   if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
   return `"${s.replace(/"/g, '""')}"`;
 };
+// Every export is also available as a formatted Excel workbook: add ?format=xlsx to its URL.
+const xlsx = require('../xlsx');
+const generatedNote = () => `KL Admissions Entrance Examinations 2027 · generated ${new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' })} IST`;
 const sendCsv = (res, name, header, rows) => {
+  if (res.req && res.req.query && res.req.query.format === 'xlsx') {
+    const title = String(name).replace(/\.csv$/i, '').replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
+    return xlsx.send(res, name, [{ name: 'Report', title, note: generatedNote(), header, rows }]);
+  }
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="${name.replace(/[^\w.-]/g, '_')}"`);
   res.send(`﻿${[header, ...rows].map((r) => r.map(csvCell).join(',')).join('\r\n')}`);
@@ -1304,6 +1376,17 @@ router.get('/reports/otp', (req, res) => {
 // phase's maximum, so phases with a different number of questions rank fairly. A candidate who wrote more than one
 // phase (same application number, hall ticket, email or mobile) is listed once, with their best result.
 // Order: percentage, then fewer wrong answers, then less time taken.
+// ---------------- drill-down analysis ----------------
+// Filters: exam, test, date, slot, state, district, centre, city, zone, college, manager, course, type ('-' = not given);
+// by = grouping of the next level; hidden=1 includes hidden (trial / past) exams.
+const analysis = require('../analysis');
+router.get('/analysis', (req, res) => res.json(analysis.analysis(req.query)));
+router.get('/analysis/questions', (req, res) => res.json(analysis.questions(req.query)));
+router.get('/analysis.xlsx', (req, res) => {
+  const w = analysis.workbook(req.query);
+  xlsx.send(res, w.file, w.sheets);
+});
+
 router.get('/final-ranking/exams', (req, res) => {
   res.json(all(`SELECT t.id, t.exam_code, t.name, t.status, t.hidden, t.start_at, t.end_at, t.registration_mode,
       (SELECT COUNT(*) FROM attempts a WHERE a.test_id = t.id AND a.status = 'submitted') AS submitted,
@@ -1334,12 +1417,14 @@ function finalRanking(q) {
   };
   const rows = all(`SELECT a.id, a.test_id, a.student_id, a.score, a.correct, a.wrong, a.unanswered, a.violations, a.submit_reason,
       a.submitted_at, a.section_scores, ROUND((julianday(a.submitted_at) - julianday(a.started_at)) * 86400) AS time_taken_sec,
-      s.full_name, s.email, s.mobile, s.parent_mobile, s.application_no, s.hall_ticket_no
+      s.full_name, s.email, s.mobile, s.parent_mobile, s.application_no, s.hall_ticket_no, a.started_at,
+      s.exam_date, s.exam_slot, s.state, s.district, s.centre, s.college, s.spot, s.crm_id, s.listed
     FROM attempts a JOIN students s ON s.id = a.student_id
     WHERE a.status = 'submitted' AND a.test_id IN (${ids.map(() => '?').join(',')})`, ...ids).map((r) => {
     const p = byId.get(r.test_id);
     const ss = JSON.parse(r.section_scores || '[]');
     return { ...r, max: p.max, pct: p.max ? Math.round((r.score / p.max) * 10000) / 100 : 0, phase: p.name,
+      day: r.exam_date || fx.dayOf(r.started_at), type: r.spot ? 'Spot' : r.crm_id ? 'Edmission' : r.listed ? 'List' : 'Self-registered',
       sections: Object.fromEntries(p.sections.map((s) => [s.name, ss.find((x) => x.section_id === s.id)?.score ?? null])) };
   });
   const better = (a, b) => b.pct - a.pct || a.wrong - b.wrong || a.time_taken_sec - b.time_taken_sec || a.id - b.id;
@@ -1352,9 +1437,42 @@ function finalRanking(q) {
     rank = prev && prev.pct === r.pct && prev.wrong === r.wrong && prev.time_taken_sec === r.time_taken_sec ? rank : i + 1;
     r.rank = rank;
   });
+  // Percentile: share of ranked candidates scoring the same percentage or less.
+  let firstSame = 0;
+  list.forEach((r, i) => {
+    if (i === 0 || list[i - 1].pct !== r.pct) firstSame = i;
+    r.percentile = Math.round(((list.length - firstSame) / list.length) * 10000) / 100;
+  });
   const sectionNames = [...new Set(phases.flatMap((p) => p.sections.map((s) => s.name)))];
   return { phases, sectionNames, attempts: rows.length, candidates: list.length, repeat_candidates: list.filter((r) => r.phases_written > 1).length,
-    still_writing: get(`SELECT COUNT(*) c FROM attempts WHERE status = 'in_progress' AND test_id IN (${ids.map(() => '?').join(',')})`, ...ids).c, list };
+    still_writing: get(`SELECT COUNT(*) c FROM attempts WHERE status = 'in_progress' AND test_id IN (${ids.map(() => '?').join(',')})`, ...ids).c, list,
+    summary: rankingSummary(list, sectionNames) };
+}
+// Overview of a merit list: score spread and bands, per phase / exam date / state / candidate type, and section toppers.
+function rankingSummary(list, sectionNames) {
+  const p = list.map((r) => r.pct);
+  const med = (xs) => { if (!xs.length) return null; const s = [...xs].sort((a, b) => a - b), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+  const avgOf = (xs) => (xs.length ? r2(xs.reduce((a, b) => a + b, 0) / xs.length) : null);
+  const bandsDef = [[90, '90–100%'], [75, '75–90%'], [60, '60–75%'], [40, '40–60%'], [25, '25–40%'], [-Infinity, 'Below 25%']];
+  const bands = bandsDef.map(([min, label], i) => ({ label, n: p.filter((x) => x >= min && (i === 0 || x < bandsDef[i - 1][0])).length }));
+  const group = (keyOf) => {
+    const m = new Map();
+    for (const r of list) { const k = keyOf(r) || '—'; (m.get(k) || m.set(k, []).get(k)).push(r); }
+    return [...m.entries()].map(([key, rs]) => ({ key, candidates: rs.length, avg_pct: avgOf(rs.map((r) => r.pct)), median_pct: r2(med(rs.map((r) => r.pct))),
+      top_pct: Math.max(...rs.map((r) => r.pct)), best_rank: Math.min(...rs.map((r) => r.rank)), in_top_100: rs.filter((r) => r.rank <= 100).length,
+      topper: rs.reduce((b, r) => (r.rank < b.rank ? r : b)).full_name }));
+  };
+  const toppers = sectionNames.map((name) => {
+    const have = list.filter((r) => r.sections[name] !== null && r.sections[name] !== undefined);
+    if (!have.length) return { section: name, top: null, avg: null, count: 0, names: [] };
+    const top = Math.max(...have.map((r) => r.sections[name]));
+    const who = have.filter((r) => r.sections[name] === top);
+    return { section: name, top, avg: avgOf(have.map((r) => r.sections[name])), count: who.length, names: who.slice(0, 5).map((r) => r.full_name) };
+  });
+  return { avg_pct: avgOf(p), median_pct: r2(med(p)), top_pct: p.length ? Math.max(...p) : null, bands,
+    by_phase: group((r) => r.phase), by_date: group((r) => r.day).sort((a, b) => (a.key < b.key ? -1 : 1)),
+    by_state: group((r) => (r.state || '').trim().toUpperCase()).sort((a, b) => b.candidates - a.candidates),
+    by_type: group((r) => r.type).sort((a, b) => b.candidates - a.candidates), toppers };
 }
 
 router.get('/final-ranking', (req, res) => {
@@ -1363,19 +1481,36 @@ router.get('/final-ranking', (req, res) => {
     rank: x.rank, attempt_id: x.id, full_name: x.full_name, application_no: x.application_no || appNoOf(x.email), hall_ticket_no: x.hall_ticket_no || '',
     email: shownEmail(x.email), mobile: x.mobile, phase: x.phase, test_id: x.test_id, score: x.score, max: x.max, pct: x.pct,
     correct: x.correct, wrong: x.wrong, unanswered: x.unanswered, time_taken_sec: x.time_taken_sec, violations: x.violations,
-    submit_reason: x.submit_reason, phases_written: x.phases_written, sections: x.sections,
+    submit_reason: x.submit_reason, phases_written: x.phases_written, sections: x.sections, percentile: x.percentile,
+    day: x.day, slot: x.exam_slot || '', state: x.state || '', district: x.district || '', centre: x.centre || '', type: x.type,
   })) });
 });
 
 router.get('/final-ranking.csv', (req, res) => {
   const r = finalRanking(req.query);
   const code = [...new Set(r.phases.map((p) => p.exam_code))].join('-');
-  sendCsv(res, `${code}_final_ranking.csv`,
-    ['Rank', 'Name', 'Application No', 'Hall Ticket No', 'Email', 'Mobile', 'Parent Mobile', 'Phase', 'Score', 'Max', 'Percentage', 'Correct', 'Wrong', 'Unanswered',
-      ...r.sectionNames, 'Time (min)', 'Violations', 'Submitted By', 'Phases written', 'Submitted At'],
-    r.list.map((x) => [x.rank, x.full_name, x.application_no || appNoOf(x.email), x.hall_ticket_no || '', shownEmail(x.email), x.mobile, x.parent_mobile, x.phase,
-      x.score, x.max, x.pct, x.correct, x.wrong, x.unanswered, ...r.sectionNames.map((n) => x.sections[n] ?? ''),
-      Math.round(x.time_taken_sec / 60), x.violations, x.submit_reason, x.phases_written, x.submitted_at]));
+  const header = ['Rank', 'Name', 'Application No', 'Hall Ticket No', 'Email', 'Mobile', 'Parent Mobile', 'Phase', 'Exam date', 'Slot', 'State', 'District', 'Centre', 'Type',
+    'Score', 'Max', '%', 'Percentile', 'Correct', 'Wrong', 'Unanswered', ...r.sectionNames, 'Time (min)', 'Violations', 'Submitted By', 'Phases written', 'Submitted At (IST)'];
+  const rows = r.list.map((x) => [x.rank, x.full_name, x.application_no || appNoOf(x.email), x.hall_ticket_no || '', shownEmail(x.email), x.mobile, x.parent_mobile, x.phase,
+    x.day || '', x.exam_slot || '', x.state || '', x.district || '', x.centre || '', x.type,
+    x.score, x.max, x.pct, x.percentile, x.correct, x.wrong, x.unanswered, ...r.sectionNames.map((n) => x.sections[n] ?? ''),
+    Math.round(x.time_taken_sec / 60), x.violations, x.submit_reason, x.phases_written, istTime(x.submitted_at)]);
+  if (req.query.format !== 'xlsx') return sendCsv(res, `${code}_final_ranking.csv`, header, rows);
+  const s = r.summary;
+  const note = generatedNote();
+  const grp = (label, g) => ({ name: `By ${label}`, title: `${code} final ranking — ${label}-wise`, note,
+    header: [label, 'Candidates', 'Average %', 'Median %', 'Top %', 'Best rank', 'In top 100', 'Topper'],
+    rows: g.map((x) => [x.key, x.candidates, x.avg_pct, x.median_pct, x.top_pct, x.best_rank, x.in_top_100, x.topper]), totals: true, sum: [1, 6] });
+  return xlsx.send(res, `${code}_final_ranking`, [
+    { name: 'Merit list', title: `${code} — Final merit list (${r.candidates} candidates, ${r.phases.length} phase${r.phases.length > 1 ? 's' : ''})`,
+      note: `${note} · ranked by % of the phase maximum, then fewer wrong, then less time · best of the phases written`, header, rows },
+    { name: 'Summary', title: `${code} final ranking — summary`, note, header: ['Parameter', 'Value'], kinds: ['text', 'dec'],
+      rows: [['Candidates ranked', r.candidates], ['Exams submitted', r.attempts], ['Wrote more than one phase', r.repeat_candidates], ['Average %', s.avg_pct],
+        ['Median %', s.median_pct], ['Top %', s.top_pct], ...s.bands.map((b) => [`Scored ${b.label}`, b.n])] },
+    grp('Phase', s.by_phase), grp('Exam date', s.by_date), grp('State', s.by_state), grp('Candidate type', s.by_type),
+    { name: 'Section toppers', title: `${code} — section toppers`, note, header: ['Section', 'Top score', 'Average', 'Candidates with top score', 'Names'],
+      rows: s.toppers.map((t) => [t.section, t.top ?? '', t.avg ?? '', t.count || 0, t.names.join(', ')]) },
+  ]);
 });
 
 router.get('/tests/:id/results.csv', (req, res) => {

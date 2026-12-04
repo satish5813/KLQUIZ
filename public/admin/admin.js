@@ -47,7 +47,7 @@
     document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === parts[0]));
     $('#sidebar').classList.remove('open');
     clear(view).appendChild(el('div.row', [el('span.spinner.dark'), el('span.muted', { text: 'Loading…' })]));
-    const pages = { dashboard, patterns, tests, test: testDetail, bank, settings, usage, reports, ranking: finalRanking, watch: liveWatch };
+    const pages = { dashboard, patterns, tests, test: testDetail, bank, settings, usage, reports, ranking: finalRanking, analysis: (...p) => analysisPage(p.join('/')), watch: liveWatch };
     handle(pages[parts[0]] || dashboard)(...parts.slice(1));
   }
 
@@ -72,6 +72,7 @@
         stat(s.students, 'Registered students', ''), stat(s.in_progress, 'Writing exam now', 'red'),
         stat(s.submitted, 'Submitted', 'green'),
       ]),
+      upcomingCard(s.upcoming),
       el('div.card.mt', [
         el('h3', { text: 'How to conduct an exam' }),
         el('div.steps', [
@@ -98,6 +99,33 @@
     );
   }
   const stat = (n, l, c) => el(`div.stat${c ? `.${c}` : ''}`, [el('div.n', { text: n }), el('div.l', { text: l })]);
+  // Exams coming up: candidates scheduled per date (from uploaded lists) and exam windows still open.
+  function upcomingCard(u) {
+    if (!u || (!u.listed.length && !u.windows.length)) return null;
+    const ist = (iso) => (iso ? new Date(iso).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : '—');
+    return el('div.card.mt', [
+      el('h3', { text: 'Exam schedule — today and the next 7 days' }),
+      u.listed.length ? el('div.table-wrap', el('table.table', [
+        el('thead', el('tr', ['Date', 'Exam', 'Time slot', 'Candidates', 'Started', ''].map((h) => el('th', { text: h })))),
+        el('tbody', u.listed.map((x) => el(`tr${x.day === u.today ? '.rank-1' : ''}`, [
+          el('td', [el('b', { text: x.label }), x.day === u.today ? el('span.badge.live', { text: 'TODAY', style: 'margin-left:6px' }) : null]),
+          el('td', [el('a', { href: `#/test/${x.test_id}/schedule`, text: x.name }), el('div.small.muted', { text: x.exam_code })]),
+          el('td.small', { text: x.slot || '—' }), el('td', el('b', { text: num(x.candidates) })), el('td', { text: num(x.started) }),
+          el('td', el('a.btn.secondary.sm', { href: `#/test/${x.test_id}/schedule`, text: 'Schedule' })),
+        ]))),
+      ])) : null,
+      u.windows.length ? el('div', [
+        el('p.small.muted.mt', { text: 'Exams open over a window (no dates per candidate):' }),
+        el('div.table-wrap', el('table.table', [
+          el('thead', el('tr', ['Exam', 'Status', 'Opens', 'Closes', 'Candidates'].map((h) => el('th', { text: h })))),
+          el('tbody', u.windows.map((x) => el('tr', [
+            el('td', [el('a', { href: `#/test/${x.test_id}`, text: x.name }), el('div.small.muted', { text: x.exam_code })]), el('td', badge(x.status)),
+            el('td.small', { text: ist(x.start_at) }), el('td.small', { text: ist(x.end_at) }), el('td', { text: num(x.candidates) }),
+          ]))),
+        ])),
+      ]) : null,
+    ]);
+  }
   const step = (b, t) => el('div', [el('b', { text: b }), t]);
 
   // ---------------- exam patterns ----------------
@@ -297,38 +325,81 @@
       });
     }));
     function showRanking(r, ids) {
-      const shown = r.list.slice(0, 1000);
-      clear(out).append(...[
-        r.still_writing ? el('div.alert.warn.mt', { text: `${r.still_writing} candidate(s) are still writing in the chosen phases. Prepare the ranking again after they finish.` }) : null,
-        el('div.stat-grid.mt', [
-          stat(r.phases.length, 'Phases', ''), stat(r.candidates, 'Candidates ranked', 'green'),
-          stat(r.attempts, 'Exams submitted', ''), stat(r.repeat_candidates, 'Wrote more than one phase (best counted)', 'amber'),
-        ]),
-        el('div.card.mt', [
-          el('div.card-title', [el('h3', { text: `Final merit list — ${codeSel.value}` }), el('div.row', [
-            el('a.btn.sm', { href: `/api/admin/final-ranking.csv?tests=${ids.join(',')}`, text: '⬇ Export final ranking CSV' }),
-          ])]),
-          el('p.small.muted', { text: 'Ranked by percentage of the phase maximum, then fewer wrong answers, then less time taken. A candidate who wrote more than one phase is listed once, with the best result.' }),
-          shown.length ? el('div.table-wrap', el('table.table', [
-            el('thead', el('tr', ['Rank', 'Candidate', 'Phase', 'Score', '%', ...r.sectionNames, 'C / W / U', 'Time', 'Violations', ''].map((h) => el('th', { text: h })))),
-            el('tbody', shown.map((x) => el(`tr${x.rank === 1 ? '.rank-1' : ''}`, [
-              el('td', { text: x.rank }),
+      const sm = r.summary;
+      const opts = (vals, all) => [el('option', { value: '', text: all }), ...vals.map((v) => el('option', { value: v, text: v || '—' }))];
+      const uniq = (k) => [...new Set(r.list.map((x) => x[k]))].sort();
+      const fq = el('input', { type: 'search', placeholder: 'Search name, application or hall ticket no', maxlength: 80, style: 'min-width:240px' });
+      const fPhase = el('select', opts(uniq('phase'), 'All phases'));
+      const fDay = el('select', opts(uniq('day'), 'All exam dates'));
+      const fState = el('select', opts(uniq('state'), 'All states'));
+      const fTop = el('select', [['1000', 'Top 1000'], ['100', 'Top 100'], ['500', 'Top 500'], ['100000', 'Everyone']].map(([v, t]) => el('option', { value: v, text: t })));
+      const tableBox = el('div');
+      const draw = () => {
+        const term = fq.value.trim().toLowerCase();
+        const list = r.list.filter((x) => (!fPhase.value || x.phase === fPhase.value) && (!fDay.value || x.day === fDay.value) && (!fState.value || x.state === fState.value)
+          && (!term || [x.full_name, x.application_no, x.hall_ticket_no].some((v) => String(v || '').toLowerCase().includes(term))));
+        const shown = list.slice(0, Number(fTop.value));
+        clear(tableBox).append(
+          el('p.small.muted', { text: `${num(list.length)} candidate${list.length === 1 ? '' : 's'}${list.length > shown.length ? ` — showing ${num(shown.length)}` : ''}. Rank and percentile are on the whole merit list.` }),
+          shown.length ? el('div.table-wrap', el('table.table.merit', [
+            el('thead', el('tr', ['Rank', 'Candidate', 'Phase', 'Exam date', 'State · Centre', 'Score', '%', 'Percentile', ...r.sectionNames, 'C / W / U', 'Time', 'Violations', ''].map((h) => el('th', { text: h })))),
+            el('tbody', shown.map((x) => el(`tr${x.rank <= 3 ? '.rank-1' : ''}`, [
+              el('td', el('b', { text: x.rank <= 3 ? `${['🥇', '🥈', '🥉'][x.rank - 1]} ${x.rank}` : x.rank })),
               el('td', [el('b', { text: x.full_name }),
-                el('div.small.muted', { text: [x.application_no && `App ${x.application_no}`, x.hall_ticket_no && `HT ${x.hall_ticket_no}`, x.email, x.mobile].filter(Boolean).join(' · ') }),
+                el('div.small.muted', { text: [x.application_no && `App ${x.application_no}`, x.hall_ticket_no && `HT ${x.hall_ticket_no}`, x.type].filter(Boolean).join(' · ') }),
                 x.phases_written > 1 ? el('div.small', { text: `Wrote ${x.phases_written} phases (best counted)` }) : null]),
               el('td.small', { text: x.phase }),
+              el('td.small', { text: [x.day, x.slot].filter(Boolean).join(' · ') || '—' }),
+              el('td.small', { text: [x.state, x.district, x.centre].filter(Boolean).join(' · ') || '—' }),
               el('td', el('b', { text: `${x.score} / ${x.max}` })),
-              el('td', { text: x.pct.toFixed(2) }),
+              el('td', el('b', { text: x.pct.toFixed(2) })),
+              el('td', { text: x.percentile.toFixed(2) }),
               ...r.sectionNames.map((n) => el('td', { text: x.sections[n] ?? '—' })),
               el('td.small', { text: `${x.correct} / ${x.wrong} / ${x.unanswered}` }),
               el('td.small', { text: fmtDuration(x.time_taken_sec) }),
               el('td', { text: x.violations }),
               el('td', el('button.btn.secondary.sm', { type: 'button', text: 'Answer sheet', onclick: handle(() => answerSheet(x.attempt_id)) })),
             ]))),
-          ])) : el('p.muted', { text: 'No submitted exams in the chosen phases yet.' }),
-          r.list.length > shown.length ? el('p.small.muted', { text: `Showing the top ${shown.length} of ${r.list.length}. The CSV has everyone.` }) : null,
+          ])) : el('p.muted', { text: r.list.length ? 'No candidate matches these filters.' : 'No submitted exams in the chosen phases yet.' }),
+        );
+      };
+      [fPhase, fDay, fState, fTop].forEach((x) => x.addEventListener('change', draw));
+      fq.addEventListener('input', draw);
+      const grpTable = (title, label, g) => (g.length > 1 ? el('div', [el('h4.mt', { text: title }), el('div.table-wrap', el('table.table', [
+        el('thead', el('tr', [label, 'Candidates', 'Average %', 'Median %', 'Top %', 'Best rank', 'In top 100', 'Topper'].map((h) => el('th', { text: h })))),
+        el('tbody', g.map((x) => el('tr', [el('td', el('b', { text: x.key })), el('td', { text: num(x.candidates) }), el('td', { text: x.avg_pct }), el('td', { text: x.median_pct }),
+          el('td', { text: x.top_pct }), el('td', { text: x.best_rank }), el('td', { text: x.in_top_100 || '—' }), el('td.small', { text: x.topper })]))),
+      ]))]) : null);
+      clear(out).append(...[
+        r.still_writing ? el('div.alert.warn.mt', { text: `${r.still_writing} candidate(s) are still writing in the chosen phases. Prepare the ranking again after they finish.` }) : null,
+        el('div.stat-grid.mt', [
+          stat(num(r.candidates), 'Candidates ranked', 'green'), stat(r.phases.length, 'Phases', ''), stat(num(r.attempts), 'Exams submitted', ''),
+          stat(r.repeat_candidates, 'Wrote more than one phase (best counted)', 'amber'),
+          stat(sm.top_pct === null ? '—' : `${sm.top_pct}%`, 'Top score', 'green'), stat(sm.avg_pct === null ? '—' : `${sm.avg_pct}%`, `Average (median ${sm.median_pct ?? '—'}%)`, ''),
+        ]),
+        el('div.card.mt', [
+          el('div.card-title', [el('h3', { text: `Final merit list — ${codeSel.value}` }), el('div.row', [
+            el('a.btn.secondary.sm', { href: `#/analysis/exam=${encodeURIComponent(codeSel.value)}`, text: '◈ Full analysis' }),
+            el('a.btn.sm', { href: `/api/admin/final-ranking.csv?tests=${ids.join(',')}&format=xlsx`, text: '⬇ Final ranking (Excel)' }),
+          ])]),
+          el('p.small.muted', { text: 'Ranked by percentage of the phase maximum, then fewer wrong answers, then less time taken. A candidate who wrote more than one phase is listed once, with the best result. Percentile = share of candidates scoring the same or less.' }),
+          el('div.row.mb', { style: 'flex-wrap:wrap;gap:8px' }, [fq, fPhase, fDay, fState, fTop]),
+          tableBox,
+        ]),
+        el('div.card', [
+          el('h3', { text: 'Overview' }),
+          el('div.analysis-grid', [
+            el('div', [el('h4', { text: 'Score bands' }), el('table.table.kv', el('tbody', sm.bands.map((b) => el('tr', [el('td', { text: b.label }),
+              el('td', el('b', { text: `${num(b.n)} (${r.candidates ? Math.round((b.n / r.candidates) * 1000) / 10 : 0}%)` }))]))))]),
+            el('div', [el('h4', { text: 'Section toppers' }), el('table.table.kv', el('tbody', sm.toppers.map((t) => el('tr', [
+              el('td', [el('b', { text: t.section }), el('div.small.muted', { text: t.names.join(', ') + (t.count > t.names.length ? ` +${t.count - t.names.length} more` : '') })]),
+              el('td', el('b', { text: `${t.top ?? '—'} (avg ${t.avg ?? '—'})` }))]))))]),
+          ]),
+          grpTable('Phase-wise', 'Phase', sm.by_phase), grpTable('Exam date-wise', 'Exam date', sm.by_date),
+          grpTable('State-wise', 'State', sm.by_state), grpTable('Candidate type', 'Type', sm.by_type),
         ]),
       ].filter(Boolean));
+      draw();
     }
     clear(view).append(
       pageHead('Final Ranking', 'One merit list for an exam held in several phases'),
@@ -395,7 +466,7 @@
   }
 
   // ---------------- test detail ----------------
-  const TABS = [['dashboard', 'Dashboard'], ['setup', 'Setup & Syllabus'], ['bank', 'Question Bank'], ['paper', 'Question Paper'], ['access', 'Pass Key & Go Live'], ['students', 'Students'], ['spot', 'Spot exam'], ['results', 'Results & Ranking'], ['proctoring', 'AI Proctoring']];
+  const TABS = [['dashboard', 'Dashboard'], ['setup', 'Setup & Syllabus'], ['bank', 'Question Bank'], ['paper', 'Question Paper'], ['access', 'Pass Key & Go Live'], ['students', 'Students'], ['schedule', 'Schedule & Day-wise'], ['spot', 'Spot exam'], ['results', 'Results & Ranking'], ['proctoring', 'AI Proctoring']];
   // Spot hall tickets exist only for exams that register with application + hall ticket numbers.
   const hasSpot = (t) => t.registration_mode === 'hallticket';
 
@@ -415,7 +486,7 @@
       body,
     );
     if (t.locked && tab !== 'dashboard') body.appendChild(el('div.alert.warn', { text: 'Candidates have started this test. The question paper, sections and marking scheme are locked.' }));
-    const tabs = { dashboard: tabDashboard, setup: tabSetup, bank: tabBank, paper: tabPaper, access: tabAccess, students: tabStudents, spot: tabSpot, results: tabResults, proctoring: tabProctoring };
+    const tabs = { dashboard: tabDashboard, setup: tabSetup, bank: tabBank, paper: tabPaper, access: tabAccess, students: tabStudents, schedule: tabSchedule, spot: tabSpot, results: tabResults, proctoring: tabProctoring };
     await (tabs[tab] || tabSetup)(t, body);
   }
 
@@ -442,6 +513,7 @@
       shuffle_questions: el('input', { type: 'checkbox', checked: t.shuffle_questions }),
       proctor_lab: el('input', { type: 'checkbox', checked: !!t.proctor_lab }),
       camera_optional: el('input', { type: 'checkbox', checked: !!t.camera_optional }),
+      date_gate: el('input', { type: 'checkbox', checked: !!t.date_gate }),
       shuffle_options: el('input', { type: 'checkbox', checked: t.shuffle_options }),
       show_result: el('input', { type: 'checkbox', checked: t.show_result }),
       instructions: el('textarea', { rows: 9, value: t.instructions, maxlength: 8000 }),
@@ -545,7 +617,7 @@
       await api(`/api/admin/tests/${t.id}`, { method: 'PUT', body: {
         name: f.name.value, description: f.description.value, duration_min: Number(f.duration_min.value),
         marks_correct: Number(f.marks_correct.value), marks_wrong: Number(f.marks_wrong.value), max_violations: Number(f.max_violations.value),
-        mix_easy: Number(f.mix_easy.value), mix_medium: Number(f.mix_medium.value), mix_hard: Number(f.mix_hard.value), selection_mode: f.selection_mode.value, registration_mode: f.registration_mode.value, proctor_mode: f.proctor_mode.value, proctor_lab: f.proctor_lab.checked, camera_optional: f.camera_optional.checked,
+        mix_easy: Number(f.mix_easy.value), mix_medium: Number(f.mix_medium.value), mix_hard: Number(f.mix_hard.value), selection_mode: f.selection_mode.value, registration_mode: f.registration_mode.value, proctor_mode: f.proctor_mode.value, proctor_lab: f.proctor_lab.checked, camera_optional: f.camera_optional.checked, date_gate: f.date_gate.checked,
         start_at: f.start_at.value ? new Date(f.start_at.value).toISOString() : null,
         end_at: f.end_at.value ? new Date(f.end_at.value).toISOString() : null,
         shuffle_questions: f.shuffle_questions.checked, shuffle_options: f.shuffle_options.checked, show_result: f.show_result.checked,
@@ -578,6 +650,7 @@
           el('label.check', [f.show_result, 'Show score & rank to student after submit']),
           el('label.check', [f.proctor_lab, 'Lab session: proctor the candidate only (ignore other students, staff, monitors and room noise; talking = lip movement)']),
           el('label.check', [f.camera_optional, 'Camera optional: a candidate whose computer has no working camera, or whose camera stops, writes a normal exam instead of being stopped (marked "No camera" / "Camera lost")']),
+          el('label.check', [f.date_gate, 'Admit on the scheduled date only: a candidate from the uploaded list can register only on or after their exam date (absentees of an earlier date can still write while the exam is open)']),
         ]),
       ]),
       crmCard,
@@ -1026,7 +1099,11 @@ Columns needed: ${cols}` });
         clear(out).append(el(`div.alert.${r.skipped_count ? 'warn' : 'success'}`, [
           el('div', { text: `✔ ${r.added} added, ${r.updated} updated, ${r.skipped_count} not taken (of ${r.rows} rows). ${r.listed} students on the list${byNumber ? `; ${r.allowed} application numbers allowed` : ''}.` }),
           ...(r.skipped || []).map((x) => el('div', { text: `Row ${x.line} ${x.key || ''}: ${x.reason}` })),
-        ]));
+        ]), r.schedule && r.schedule.some((x) => x.day) ? el('div.alert.success.mt', [
+          el('b', { text: 'Exam schedule from the list:' }),
+          ...r.schedule.map((x) => el('div', { text: `${x.label}${x.slot ? ` · ${x.slot}` : ''}${x.centre ? ` · ${x.centre}` : ''}: ${x.listed} candidates` })),
+          el('a', { href: `#/test/${t.id}/schedule`, text: 'Open the Schedule & Day-wise tab →' }),
+        ]) : el('div.small.muted.mt', { text: 'No "Date of exam" column found in the file, so no schedule was set.' }));
         if (r.allowlist !== undefined) { t.app_allowlist = r.allowlist; document.dispatchEvent(new Event('kl-allowlist')); }
         toast(`${r.added + r.updated} students uploaded`, 'success');
         ta.value = '';
@@ -1079,7 +1156,7 @@ Columns needed: ${cols}` });
           s.has_face_photo ? el('a', { href: `/api/admin/students/${s.id}/photo?live=1`, target: '_blank', rel: 'noopener', text: 'live photo' }) : null,
         ])] : s.hall_ticket_no ? [el('div', { text: `App No ${s.application_no} · Hall Ticket ${s.hall_ticket_no}` }), el('div.small', { text: s.email.startsWith('list:') ? 'email and mobile given at registration' : `${s.email} · 📱 ${s.mobile}` })]
           : appNo(s.email) ? el('div', { text: `Application No ${appNo(s.email)}` }) : isNameOnly(s.email) ? el('span.muted', { text: 'name only (trial)' }) : [el('div', { text: s.email }), el('div.small', { text: `📱 ${s.mobile} · Parent ${s.parent_mobile}` })]),
-        el('td', statusCell(s)),
+        el('td', [...statusCell(s), s.exam_date ? el('div.small.muted', { text: `📅 ${s.exam_date}${s.exam_slot ? ` · ${s.exam_slot}` : ''}${s.centre ? ` · ${s.centre}` : ''}` }) : null]),
         el('td', { text: s.score ?? '—' }),
         el('td', { text: s.violations ?? '—' }),
         el('td.small', { text: fmtDate(s.created_at) }),
@@ -1100,11 +1177,74 @@ Columns needed: ${cols}` });
     body.append(el('div.card', [
       el('div.card-title', [el('h3', { text: `${hasSpot(t) ? 'Students (original list)' : 'Registered students'} (${rows.length})` }), el('div.row', [
         el('button.btn.secondary.sm', { type: 'button', text: '⟳ Refresh', onclick: route }),
-        el('a.btn.secondary.sm', { href: `/api/admin/tests/${t.id}/students.csv`, text: '⬇ Export CSV' }),
+        el('a.btn.secondary.sm', { href: `/api/admin/tests/${t.id}/students.csv?format=xlsx`, text: '⬇ Excel' }),
       ])]),
       el('div.mb', filter),
       el('div.table-wrap', el('table.table', [el('thead', el('tr', ['#', 'Name & address', 'Contact', 'Status', 'Score', 'Violations', 'Registered', ''].map((h) => el('th', { text: h })))), tbody])),
     ]));
+  }
+
+  // ----- schedule & day-wise (dates / slots / centres from the uploaded list) -----
+  const schedBadge = (st) => el(`span.badge.${{ today: 'live', upcoming: 'pending', past: 'closed', unscheduled: 'draft' }[st] || 'draft'}`, { text: { today: 'TODAY', upcoming: 'UPCOMING', past: 'DONE', unscheduled: 'NO DATE' }[st] || st });
+  const scoreCell = (x) => (x.submitted ? `${x.avg_score ?? '—'} / ${x.top_score ?? '—'}` : '—');
+  async function scheduleCandidates(t, x) {
+    const qs = `day=${encodeURIComponent(x.day || '-')}&slot=${encodeURIComponent(x.slot || '-')}&centre=${encodeURIComponent(x.centre || '-')}`;
+    const r = await api(`/api/admin/tests/${t.id}/schedule/candidates?${qs}`);
+    const cls = { Submitted: 'approved', Writing: 'live', Absent: 'red', 'Registered, not started': 'pending' };
+    modal({ title: `${x.label}${x.slot ? ` · ${x.slot}` : ''}${x.centre ? ` · ${x.centre}` : ''} — ${r.rows.length} candidates`, wide: true, body: [
+      el('div.row.mb', [el('a.btn.sm', { href: `/api/admin/tests/${t.id}/schedule/candidates?${qs}&format=xlsx`, text: '⬇ Excel' })]),
+      el('div.table-wrap', el('table.table', [
+        el('thead', el('tr', ['Name', 'Application No', 'Hall Ticket', 'State / District', 'College', 'Status', 'Score', 'Violations'].map((h) => el('th', { text: h })))),
+        el('tbody', r.rows.map((s) => el('tr', [
+          el('td', [el('b', { text: s.full_name }), s.spot ? el('span.badge.blue', { text: 'SPOT', style: 'margin-left:4px' }) : null]),
+          el('td', { text: s.application_no || '' }), el('td', { text: s.hall_ticket_no || '' }),
+          el('td.small', { text: [s.state, s.district].filter(Boolean).join(' / ') }), el('td.small', { text: s.college || '' }),
+          el('td', el(`span.badge.${cls[s.state_now] || ''}`, { text: s.state_now.toUpperCase() })),
+          el('td', { text: s.score ?? '—' }), el('td', { text: s.violations ?? '—' }),
+        ]))),
+      ])),
+    ] });
+  }
+  async function tabSchedule(t, body) {
+    const r = await api(`/api/admin/tests/${t.id}/schedule`);
+    const sum = (k) => r.schedule.reduce((m, x) => m + (x[k] || 0), 0);
+    const head = ['Date', '', 'Time slot', 'Centre', 'On list', 'Registered', 'Started', 'Writing now', 'Submitted', 'Absent', 'Auto-submitted', 'Average / Top', ''];
+    body.append(
+      el('div.card', [
+        el('div.card-title', [el('h3', { text: 'Exam schedule' }), el('div.row', [
+          el('span.small.muted', { text: r.date_gate ? 'Admits candidates on their scheduled date only (absentees can write later)' : 'Any listed candidate can write on any day the exam is open' }),
+          el('button.btn.secondary.sm', { type: 'button', text: '⟳ Refresh', onclick: route }),
+          el('a.btn.secondary.sm', { href: `#/analysis/exam=${encodeURIComponent(t.exam_code || '-')}&test=${t.id}${t.hidden ? '&hidden=1' : ''}`, text: '◈ Full analysis' }),
+        ])]),
+        r.has_schedule ? null : el('div.alert.warn', { text: 'No exam dates yet. Upload the student list with a "Date of exam" column (and "Time", "Exam centre", "State", "District" if you have them) on the Students tab: the schedule appears here, date by date.' }),
+        r.schedule.length ? el('div.table-wrap', el('table.table', [
+          el('thead', el('tr', head.map((h) => el('th', { text: h })))),
+          el('tbody', [
+            ...r.schedule.map((x) => el(`tr${x.status === 'today' ? '.rank-1' : ''}`, [
+              el('td', el('b', { text: x.label })), el('td', schedBadge(x.status)), el('td.small', { text: x.slot || '—' }), el('td.small', { text: x.centre || '—' }),
+              el('td', { text: num(x.listed) }), el('td', { text: num(x.registered) }), el('td', { text: num(x.started) }), el('td', { text: num(x.writing) }),
+              el('td', el('b', { text: num(x.submitted) })), el('td', { text: x.status === 'past' ? num(x.absent) : '—' }), el('td', { text: num(x.auto_submitted) }),
+              el('td.small', { text: scoreCell(x) }),
+              el('td', el('button.btn.secondary.sm', { type: 'button', text: 'Candidates', onclick: handle(() => scheduleCandidates(t, x)) })),
+            ])),
+            el('tr', [el('td', el('b', { text: 'Total' })), el('td'), el('td'), el('td'), ...['listed', 'registered', 'started', 'writing', 'submitted', 'absent', 'auto_submitted'].map((k) => el('td', el('b', { text: num(sum(k)) }))), el('td'), el('td')]),
+          ]),
+        ])) : el('p.muted', { text: 'No candidates yet.' }),
+        el('div.row.mt', [el('a.btn.sm', { href: `/api/admin/tests/${t.id}/schedule/candidates?format=xlsx`, text: '⬇ All candidates with schedule (Excel)' })]),
+      ]),
+      el('div.card', [
+        el('h3', { text: 'Day-wise activity' }),
+        r.daily.length ? el('div.table-wrap', el('table.table', [
+          el('thead', el('tr', ['Date (IST)', 'Registered', 'Spot', 'Edmission pushed', 'Started', 'Submitted', 'Auto-submitted', 'Average / Top', 'AI students', 'AI cost', 'Per student', 'Login codes'].map((h) => el('th', { text: h })))),
+          el('tbody', r.daily.map((x) => el('tr', [
+            el('td', el('a', { href: `#/reports/${x.day}`, text: x.day })), el('td', { text: num(x.registered) }), el('td', { text: num(x.spot) }), el('td', { text: num(x.pushed) }),
+            el('td', { text: num(x.started) }), el('td', el('b', { text: num(x.submitted) })), el('td', { text: num(x.auto_submitted) }), el('td.small', { text: scoreCell(x) }),
+            el('td', { text: num(x.ai_students) }), el('td', { text: rupees(x.ai_inr) }), el('td', { text: rupees(x.ai_per_student_inr) }),
+            el('td.small', { text: x.otp_sent || x.otp_failed ? `${x.otp_sent} sent${x.otp_failed ? ` · ${x.otp_failed} failed` : ''}` : '—' }),
+          ]))),
+        ])) : el('p.muted', { text: 'Nothing has happened in this exam yet.' }),
+      ]),
+    );
   }
 
   // ----- dashboard: live counts (refreshes every 15 seconds while open) -----
@@ -1219,7 +1359,7 @@ Columns needed: ${cols}` });
       ]),
       el('div.card.mt', [
         el('div.card-title', [el('h3', { text: 'Upload spot hall tickets' }), el('div.row', [
-          el('a.btn.secondary.sm', { href: `/api/admin/tests/${t.id}/spot.csv?free=1`, text: '⬇ Free hall tickets (CSV)' }),
+          el('a.btn.secondary.sm', { href: `/api/admin/tests/${t.id}/spot.csv?free=1&format=xlsx`, text: '⬇ Free hall tickets (Excel)' }),
         ])]),
         el('p.small.muted', { text: 'Choose the Excel sheet from the admissions office with the columns APPL NO and HT NO (S.No and other columns are ignored). Each walk-in candidate gets one row: they register with that application number and hall ticket number, their own name, and the exam pass key. Numbers already in this exam are skipped, so uploading the same sheet again does no harm.' }),
         el('div.row', [el('b.small', { text: 'Excel (.xlsx) or CSV file:' }), fileIn, upBtn]), out,
@@ -1228,7 +1368,7 @@ Columns needed: ${cols}` });
       el('div.card', [
         el('div.card-title', [el('h3', { text: 'Spot hall tickets' }), el('div.row', [count,
           el('button.btn.secondary.sm', { type: 'button', text: '⟳ Refresh', onclick: route }),
-          el('a.btn.secondary.sm', { href: `/api/admin/tests/${t.id}/spot.csv`, text: '⬇ Export CSV' }),
+          el('a.btn.secondary.sm', { href: `/api/admin/tests/${t.id}/spot.csv?format=xlsx`, text: '⬇ Excel' }),
         ])]),
         el('div.row.mb', [show, el('div.grow', filter)]),
         el('div.table-wrap', el('table.table', [el('thead', el('tr', ['Application / Hall ticket', 'Candidate', 'Status', 'Score', 'Violations', ''].map((h) => el('th', { text: h })))), tbody])),
@@ -1264,7 +1404,7 @@ Columns needed: ${cols}` });
       el('div.card', [
         el('div.card-title', [el('h3', { text: 'Merit list' }), el('div.row', [
           el('button.btn.secondary.sm', { type: 'button', text: '⟳ Refresh', onclick: route }),
-          el('a.btn.sm', { href: `/api/admin/tests/${t.id}/results.csv`, text: '⬇ Export ranking CSV' }),
+          el('a.btn.sm', { href: `/api/admin/tests/${t.id}/results.csv?format=xlsx`, text: '⬇ Merit list (Excel)' }),
         ])]),
         rs.length ? el('div.table-wrap', el('table.table', [
           el('thead', el('tr', ['Rank', 'Candidate', 'Score', ...secNames, 'C / W / U', 'Time', 'Violations', 'Submitted', ''].map((h) => el('th', { text: h })))),
@@ -1310,7 +1450,7 @@ Columns needed: ${cols}` });
             el('td', { text: x.per_call_tokens }), el('td', el('b', { text: rupees(x.cost_inr) })), el('td', { text: rupees(x.per_student_inr) }),
             el('td', el('div.row', [
               el('a.btn.secondary.sm', { href: '#/test/' + x.test_id + '/proctoring', text: 'Students' }),
-              el('a.btn.secondary.sm', { href: '/api/admin/tests/' + x.test_id + '/ai-usage.csv', text: '⬇ CSV' }),
+              el('a.btn.secondary.sm', { href: '/api/admin/tests/' + x.test_id + '/ai-usage.csv?format=xlsx', text: '⬇ Excel' }),
             ])),
           ]))),
         ])) : el('p.muted', { text: 'No AI checks yet. Costs appear here as soon as an AI-proctored exam is written.' }),
@@ -1327,6 +1467,177 @@ Columns needed: ${cols}` });
   }
 
   // ----- date-wise reports (IST days) -----
+  // ---------------- drill-down analysis ----------------
+  // #/analysis/<query>: exam → phase → date → slot → state → district → centre, any level grouped by any other
+  // parameter; every level shows the same parameters, the candidates in merit order and the question analysis.
+  const pct = (n) => (n === null || n === undefined ? '—' : `${n}%`);
+  const dash = (n) => (n === null || n === undefined || n === '' ? '—' : n);
+  async function analysisPage(qs) {
+    const q = new URLSearchParams(qs || '');
+    const go = (p) => { location.hash = `#/analysis/${p.toString()}`; };
+    const r = await api(`/api/admin/analysis?${q.toString()}`);
+    const m = r.summary;
+    const without = (dims) => { const p = new URLSearchParams(q); p.delete('by'); p.delete('limit'); dims.forEach((d) => p.delete(d)); return p; };
+    const crumbs = [el('a', { href: `#/analysis/${without(r.crumbs.map((c) => c.dim)).toString()}`, text: 'All exams' })];
+    r.crumbs.forEach((c, i) => {
+      const p = without(r.crumbs.slice(i + 1).map((x) => x.dim));
+      crumbs.push(el('span.muted', { text: ' › ' }), el('a', { href: `#/analysis/${p.toString()}`, title: c.label, text: c.name }));
+    });
+    const hidden = el('input', { type: 'checkbox', checked: q.get('hidden') === '1' });
+    hidden.addEventListener('change', () => { const p = new URLSearchParams(q); if (hidden.checked) p.set('hidden', '1'); else p.delete('hidden'); go(p); });
+    const bySel = el('select', {}, r.dims.filter((d) => d.groups > 1 || d.dim === r.by)
+      .map((d) => el('option', { value: d.dim, text: `${d.label} (${d.groups})`, selected: d.dim === r.by })));
+    bySel.addEventListener('change', () => { const p = new URLSearchParams(q); p.set('by', bySel.value); go(p); });
+    const drill = (key) => { const p = new URLSearchParams(q); p.delete('by'); p.delete('limit'); p.set(r.by, key); go(p); };
+    const xlsxHref = `/api/admin/analysis.xlsx?${without([]).toString()}`;
+    const kv = (rows) => el('table.table.kv', el('tbody', rows.filter(Boolean).map(([k, v, cls]) => el('tr', [el('td', { text: k }), el(`td${cls ? `.${cls}` : ''}`, el('b', { text: String(v ?? '—') }))]))));
+    const secNames = m.sections.map((s) => s.name);
+    const childHead = [r.by_label || '', 'Candidates', 'Registered', 'Started', 'Submitted', 'Submitted %', 'Absent', 'Average %', 'Median %', 'Top %', 'Accuracy %',
+      'Avg time', 'Auto-submitted', 'With violations', 'High-risk', 'AI cost', ...secNames.map((s) => `${s} avg`)];
+    const childRow = (x, total) => el(`tr${total ? '.total-row' : ''}`, [
+      el('td', total ? el('b', { text: 'Total' }) : el('a', { href: '#', text: x.name, onclick: (e) => { e.preventDefault(); drill(x.key); } })),
+      el('td', el('b', { text: num(x.candidates) })), el('td', { text: num(x.registered) }), el('td', { text: num(x.started) }), el('td', el('b', { text: num(x.submitted) })),
+      el('td', { text: pct(x.submitted_pct) }), el('td', { text: x.absent ? num(x.absent) : '—' }), el('td', el('b', { text: pct(x.avg_pct) })), el('td', { text: pct(x.median_pct) }),
+      el('td', { text: pct(x.top_pct) }), el('td', { text: pct(x.accuracy_pct) }), el('td', { text: x.avg_time_min === null ? '—' : `${x.avg_time_min} min` }),
+      el('td', { text: num(x.ended_violations) }), el('td', { text: num(x.with_violations) }), el('td', { text: x.high_risk ? num(x.high_risk) : '—' }), el('td', { text: rupees(x.ai_inr) }),
+      ...secNames.map((s) => el('td', { text: dash((x.sections.find((y) => y.name === s) || {}).avg_score) })),
+    ]);
+    const candBox = el('div');
+    const qBox = el('div');
+    const showCands = (list, total) => {
+      const cls = { Submitted: 'approved', Writing: 'live', Absent: 'red', 'Time over': 'pending', 'Registered, not started': 'pending' };
+      clear(candBox).append(
+        el('div.table-wrap', el('table.table', [
+          el('thead', el('tr', ['Rank', 'Name', 'Application No', 'Type', 'Phase', 'Date · Slot', 'State / District', 'Centre', 'Status', 'Score', '%', 'C / W / U', ...secNames, 'Time', 'Violations', 'AI risk'].map((h) => el('th', { text: h })))),
+          el('tbody', list.map((c) => el(`tr${c.rank && c.rank <= 3 ? '.rank-1' : ''}`, [
+            el('td', el('b', { text: c.rank ?? '—' })), el('td', c.attempt_id ? el('a', { href: `#/test/${c.test_id}/results`, text: c.full_name }) : el('span', { text: c.full_name })),
+            el('td', { text: c.application_no || c.hall_ticket_no || '' }), el('td.small', { text: c.type }), el('td.small', { text: c.phase }),
+            el('td.small', { text: [c.day, c.slot].filter(Boolean).join(' · ') }), el('td.small', { text: [c.state, c.district].filter(Boolean).join(' / ') }), el('td.small', { text: c.centre }),
+            el('td', el(`span.badge.${cls[c.status] || ''}`, { text: c.status.toUpperCase() })),
+            el('td', el('b', { text: dash(c.score) })), el('td', { text: pct(c.pct) }), el('td.small', { text: c.score === null ? '—' : `${c.correct} / ${c.wrong} / ${c.unanswered}` }),
+            ...secNames.map((s) => el('td', { text: dash(c.sections[s]) })), el('td.small', { text: c.time_min === null ? '—' : `${c.time_min} min` }),
+            el('td', { text: dash(c.violations) }), el('td', c.high_risk ? el('span.badge.red', { text: 'HIGH' }) : null),
+          ]))),
+        ])),
+        list.length < total ? el('div.row.mt', [el('span.small.muted', { text: `Showing ${num(list.length)} of ${num(total)}.` }),
+          el('button.btn.secondary.sm', { type: 'button', text: 'Show all', onclick: handle(async () => {
+            const p = new URLSearchParams(q); p.set('limit', '5000');
+            const full = await api(`/api/admin/analysis?${p.toString()}`);
+            showCands(full.candidates, full.candidates_total);
+          }) })]) : null,
+      );
+    };
+    const loadQuestions = handle(async () => {
+      clear(qBox).append(el('div.row', [el('span.spinner.dark'), el('span.muted', { text: 'Checking every answer sheet…' })]));
+      const a = await api(`/api/admin/analysis/questions?${without([]).toString()}`);
+      if (!a.questions.length) { clear(qBox).append(el('p.muted', { text: 'No submitted answer sheets in this selection yet.' })); return; }
+      const flagged = a.questions.filter((x) => x.flags.length);
+      const flagCount = {};
+      flagged.forEach((x) => x.flags.forEach((f) => { flagCount[f] = (flagCount[f] || 0) + 1; }));
+      const qFilter = el('select', {}, [el('option', { value: '', text: `All questions (${a.questions.length})` }), el('option', { value: 'flag', text: `Flagged only (${flagged.length})` }),
+        ...Object.keys(flagCount).map((f) => el('option', { value: f, text: `${f} (${flagCount[f]})` }))]);
+      const qTable = el('div');
+      const drawQ = () => {
+        const list = a.questions.filter((x) => !qFilter.value || (qFilter.value === 'flag' ? x.flags.length : x.flags.includes(qFilter.value)));
+        clear(qTable).append(el('div.table-wrap', el('table.table', [
+          el('thead', el('tr', ['Q id', 'Section · Topic', 'Question', 'Key', 'Served', 'Correct %', 'Skipped %', 'A', 'B', 'C', 'D', 'Discrimination', 'Tagged → Found', 'Flags'].map((h) => el('th', { text: h })))),
+          el('tbody', list.map((x) => el('tr', [
+            el('td.small', { text: x.qid }), el('td.small', { text: `${x.section}${x.topic ? ` · ${x.topic}` : ''}` }), el('td.small', { text: x.text, style: 'max-width:340px' }),
+            el('td', el('b', { text: x.key })), el('td', { text: num(x.served) }),
+            el('td', el('b', { text: pct(x.correct_pct), style: `color:${x.correct_pct < 20 ? 'var(--kl-red)' : x.correct_pct > 90 ? 'var(--amber)' : 'var(--green)'}` })),
+            el('td', { text: pct(x.skipped_pct) }),
+            ...[0, 1, 2, 3].map((i) => el('td.small', { text: x.dist[i] ? `${x.dist[i].pct}%` : '', style: x.dist[i] && x.dist[i].opt === x.key ? 'font-weight:700;color:var(--green)' : '' })),
+            el('td', { text: dash(x.discrimination) }), el('td.small', { text: `${x.tagged} → ${x.level}` }),
+            el('td', x.flags.map((f) => el(`span.badge.${/key|Weak/.test(f) ? 'red' : 'pending'}`, { text: f, style: 'margin:1px' }))),
+          ]))),
+        ])));
+      };
+      qFilter.addEventListener('change', drawQ);
+      const aggTable = (title, rows, first) => el('div', [el('h4.mt', { text: title }), el('div.table-wrap', el('table.table', [
+        el('thead', el('tr', ['Section', first, 'Questions', 'Responses', 'Correct %', 'Accuracy %', 'Skipped %', 'Flagged'].map((h) => el('th', { text: h })))),
+        el('tbody', rows.map((t) => el('tr', [el('td', { text: t.section }), el('td', el('b', { text: t.topic || t.tagged })), el('td', { text: t.questions }), el('td', { text: num(t.served) }),
+          el('td', el('b', { text: pct(t.correct_pct) })), el('td', { text: pct(t.accuracy_pct) }), el('td', { text: pct(t.skipped_pct) }), el('td', { text: t.flagged || '—' })]))),
+      ]))]);
+      clear(qBox).append(
+        el('p.small.muted', { text: `${num(a.submitted)} answer sheets, ${a.questions.length} questions. Correct % shows how hard a question was; Discrimination = correct % of the top 27% minus the bottom 27% (0.3 or more is good; below 0 means weaker candidates did better — check the question and its key). The correct option is shown in green.` }),
+        el('div.row.mb', [qFilter]), qTable,
+        aggTable('Topic-wise', a.topics, 'Topic'), aggTable('Tagged difficulty vs how candidates found it', a.difficulty, 'Tagged level'),
+      );
+      drawQ();
+    });
+    clear(view).append(
+      pageHead('Analysis', 'From the whole examination down to each candidate — click any row to go one level deeper.', [
+        el('label.row.small', [hidden, el('span', { text: 'Include hidden (trial / past) exams' })]),
+        el('button.btn.secondary.sm', { type: 'button', text: '⟳ Refresh', onclick: route }),
+        el('a.btn.sm', { href: xlsxHref, text: '⬇ Full analysis (Excel)' }),
+      ]),
+      el('div.card', [
+        el('div.crumbs', crumbs),
+        el('div.stat-grid.mt', [
+          stat(num(m.candidates), 'Candidates', ''), stat(`${num(m.registered)} · ${pct(m.registered_pct)}`, 'Registered', ''),
+          stat(num(m.started), 'Started', ''), stat(`${num(m.submitted)} · ${pct(m.submitted_pct)}`, 'Submitted', 'green'),
+          stat(num(m.absent), 'Absent (date over)', 'red'), stat(pct(m.avg_pct), `Average (median ${pct(m.median_pct)})`, ''),
+          stat(pct(m.top_pct), `Top (score ${dash(m.top_score)})`, 'green'), stat(pct(m.accuracy_pct), 'Accuracy (correct of attempted)', ''),
+          stat(num(m.high_risk), 'High-risk (AI)', 'red'), stat(rupees(m.ai_inr), `AI cost (${rupees(m.ai_per_student_inr)} each)`, 'amber'),
+        ]),
+        m.writing ? el('div.alert.warn.mt', { text: `${m.writing} candidates are writing now — these figures will change.` }) : null,
+        r.unused_spot ? el('p.small.muted', { text: `${num(r.unused_spot)} spot hall tickets not used yet are not counted.` }) : null,
+      ]),
+      el('div.analysis-grid', [
+        el('div.card', [el('h3', { text: 'Participation' }), kv([
+          ['Candidates', num(m.candidates)], ['Registered', `${num(m.registered)} (${pct(m.registered_pct)})`], ['Not registered yet', num(m.not_registered)],
+          ['Started', `${num(m.started)} (${pct(m.started_pct)})`], ['Writing now', num(m.writing)], ['Submitted', `${num(m.submitted)} (${pct(m.submitted_pct)})`],
+          ['Absent (exam date over)', `${num(m.absent)} (${pct(m.absent_pct)})`, m.absent ? 'red' : ''],
+          ['Uploaded list', num(m.types.list)], ['Spot', num(m.types.spot)], ['Edmission (CRM)', num(m.types.crm)], ['Self-registered', num(m.types.self)],
+        ])]),
+        el('div.card', [el('h3', { text: 'Scores' }), kv([
+          ['Average score', dash(m.avg_score)], ['Top score', dash(m.top_score)], ['Average %', pct(m.avg_pct)], ['Median %', pct(m.median_pct)],
+          ['Top % / Lowest %', `${pct(m.top_pct)} / ${pct(m.min_pct)}`], ['Spread (std. deviation)', m.sd_pct === null ? '—' : `${m.sd_pct} points`],
+          ['Zero or negative', num(m.zero_or_less)],
+          ...m.bands.map((b) => [`Scored ${b.label}`, `${num(b.n)}${m.submitted ? ` (${Math.round((b.n / m.submitted) * 1000) / 10}%)` : ''}`]),
+        ])]),
+        el('div.card', [el('h3', { text: 'Answers & time' }), kv([
+          ['Average correct', dash(m.avg_correct)], ['Average wrong', dash(m.avg_wrong)], ['Average unanswered', dash(m.avg_unanswered)],
+          ['Accuracy (correct of attempted)', pct(m.accuracy_pct)], ['Attempted (of all questions)', pct(m.attempt_pct)],
+          ['Average time', m.avg_time_min === null ? '—' : `${m.avg_time_min} min`], ['Median time', m.median_time_min === null ? '—' : `${m.median_time_min} min`],
+          ['Submitted by candidate', num(m.ended_by_candidate)], ['Time over (auto)', num(m.ended_time_over)],
+          ['Too many violations (auto)', num(m.ended_violations), m.ended_violations ? 'red' : ''], ['Ended by admin / exam closed', num(m.ended_by_admin)],
+        ])]),
+        el('div.card', [el('h3', { text: 'Integrity, login & AI' }), kv([
+          ['With violations', num(m.with_violations)], ['Average violations', dash(m.avg_violations)], ['AI flags raised', num(m.ai_flags)],
+          ['High-risk (AI)', `${num(m.high_risk)} (${pct(m.high_risk_pct)})`, m.high_risk ? 'red' : ''],
+          ['Camera on / none / lost', `${num(m.camera.on)} / ${num(m.camera.none)} / ${num(m.camera.lost)}`], ['Retakes allowed', num(m.retakes)],
+          Object.keys(m.face).length ? ['Face match', Object.entries(m.face).map(([k, v]) => `${k} ${v}`).join(' · ')] : null,
+          ['Login codes sent / failed', `${num(m.otp_sent)} / ${num(m.otp_failed)}`],
+          ['AI checks', `${num(m.ai_checks)} on ${num(m.ai_students)} candidates`], ['AI cost', `${rupees(m.ai_inr)} (${rupees(m.ai_per_student_inr)} each)`],
+        ])]),
+      ]),
+      m.sections.length ? el('div.card', [el('h3', { text: 'Section-wise' }), el('div.table-wrap', el('table.table', [
+        el('thead', el('tr', ['Section', 'Candidates', 'Average', 'Top', 'Lowest', 'Avg correct', 'Avg wrong', 'Avg unanswered', 'Accuracy %', 'Attempted %', 'Zero or negative'].map((h) => el('th', { text: h })))),
+        el('tbody', m.sections.map((s) => el('tr', [el('td', el('b', { text: s.name })), el('td', { text: num(s.students) }), el('td', el('b', { text: dash(s.avg_score) })),
+          el('td', { text: dash(s.top_score) }), el('td', { text: dash(s.min_score) }), el('td', { text: dash(s.avg_correct) }), el('td', { text: dash(s.avg_wrong) }),
+          el('td', { text: dash(s.avg_unanswered) }), el('td', { text: pct(s.accuracy_pct) }), el('td', { text: pct(s.attempt_pct) }), el('td', { text: num(s.zero_or_less) })]))),
+      ]))]) : null,
+      r.by ? el('div.card', [
+        el('div.card-title', [el('h3', { text: `${r.by_label}-wise` }), el('div.row', [el('span.small.muted', { text: 'View by' }), bySel])]),
+        el('div.table-wrap', el('table.table', [
+          el('thead', el('tr', childHead.map((h) => el('th', { text: h })))),
+          el('tbody', [...r.children.map((x) => childRow(x)), r.children.length > 1 ? childRow(m, true) : null]),
+        ])),
+      ]) : el('div.card', [el('p.muted', { text: 'This is the deepest level — the candidates are listed below.' }), r.dims.some((d) => d.groups > 1) ? el('div.row', [el('span.small.muted', { text: 'View by' }), bySel]) : null]),
+      el('div.card', [
+        el('div.card-title', [el('h3', { text: `Candidates in merit order (${num(r.candidates_total)})` }), el('a.btn.secondary.sm', { href: xlsxHref, text: '⬇ Excel' })]),
+        candBox,
+      ]),
+      el('div.card', [
+        el('div.card-title', [el('h3', { text: 'Question analysis' }), el('button.btn.secondary.sm', { type: 'button', text: 'Analyse the questions', onclick: loadQuestions })]),
+        qBox,
+      ]),
+    );
+    showCands(r.candidates, r.candidates_total);
+    if (r.crumbs.some((c) => c.dim === 'test')) loadQuestions();
+  }
+
   async function reports(day) {
     const d = await api('/api/admin/reports/daily');
     const todayIst = new Date(Date.now() + 330 * 60e3).toISOString().slice(0, 10);
@@ -1339,7 +1650,7 @@ Columns needed: ${cols}` });
     clear(view).append(
       pageHead('Date-wise Reports', `Day-by-day registrations, exams written, results and AI cost (all times IST). ${fxLine}`, [
         el('button.btn.secondary.sm', { type: 'button', text: '⟳ Refresh', onclick: route }),
-        el('a.btn.sm', { href: '/api/admin/reports/daily.csv', text: '⬇ Summary CSV' }),
+        el('a.btn.sm', { href: '/api/admin/reports/daily.csv?format=xlsx', text: '⬇ Summary (Excel)' }),
       ]),
       el('div.card', [
         el('h3', { text: 'Day by day' }),
@@ -1381,7 +1692,7 @@ Columns needed: ${cols}` });
       el('div.card', [
         el('div.card-title', [el('h3', { text: `Day: ${sel}` }), el('div.row', [
           picker,
-          el('a.btn.sm', { href: `/api/admin/reports/day.csv?date=${sel}`, text: '⬇ All results of this day' }),
+          el('a.btn.sm', { href: `/api/admin/reports/day.csv?date=${sel}&format=xlsx`, text: '⬇ All results of this day (Excel)' }),
         ])]),
         el('div.stat-grid.mb', [
           stat(num(t.registered), 'Registered', ''), stat(num(t.spot), 'Spot registrations', 'amber'), stat(num(t.pushed), 'Edmission pushed', ''),
@@ -1396,7 +1707,7 @@ Columns needed: ${cols}` });
             el('td', el('b', { text: num(x.submitted) })), el('td', { text: num(x.auto_submitted) }),
             el('td.small', { text: x.submitted ? `${x.avg_score} / ${x.top_score}${x.max_score ? ` (of ${x.max_score})` : ''}` : '—' }),
             el('td', { text: num(x.ai_students) }), el('td', el('b', { text: rupees(x.ai_inr) })), el('td', { text: rupees(x.ai_per_student_inr) }),
-            el('td', x.submitted ? el('a.btn.secondary.sm', { href: `/api/admin/reports/day.csv?date=${sel}&test_id=${x.test_id}`, text: '⬇ Results' }) : null),
+            el('td', x.submitted ? el('a.btn.secondary.sm', { href: `/api/admin/reports/day.csv?date=${sel}&test_id=${x.test_id}&format=xlsx`, text: '⬇ Excel' }) : null),
           ]))),
         ])) : el('p.muted', { text: 'Nothing happened on this day.' }),
         el('p.small.muted', { text: `Registered = candidates who registered themselves that day (list, walk-in and spot); Edmission pushed = candidates sent by the CRM that day. Started and Submitted count exams begun and finished that day. Dollar rate for this day: ₹${r.usd_inr} (${r.fx_source}).` }),
@@ -1450,8 +1761,8 @@ Columns needed: ${cols}` });
         el('div.card-title', [el('h3', { text: 'Proctoring report' }), el('div.row', [
           filter,
           el('button.btn.secondary.sm', { type: 'button', text: '⟳ Refresh', onclick: route }),
-          el('a.btn.sm', { href: '/api/admin/tests/' + t.id + '/proctoring.csv', text: '⬇ Export CSV' }),
-          el('a.btn.secondary.sm', { href: '/api/admin/tests/' + t.id + '/ai-usage.csv', text: '⬇ Tokens & cost CSV' }),
+          el('a.btn.sm', { href: '/api/admin/tests/' + t.id + '/proctoring.csv?format=xlsx', text: '⬇ Excel' }),
+          el('a.btn.secondary.sm', { href: '/api/admin/tests/' + t.id + '/ai-usage.csv?format=xlsx', text: '⬇ Tokens & cost (Excel)' }),
         ])]),
         el('p.small.muted', { text: (r.proctor_mode === 'browser' ? 'Browser proctoring (no AI cost): findings come from the candidate\'s browser, each with a photo or a 10-second recording; a routine photo is kept every 5 minutes.' : 'Model ' + r.model + ': one check every 60 s, plus one at once for every browser finding.') + ' High risk = another person, a phone or another screen confirmed by the AI, or 3+ serious browser findings. Findings are evidence for review; the proctor never submits an exam. Cost at $1 = ₹' + r.usd_inr + '.' }),
         r.rows.length ? el('div.table-wrap', el('table.table', [

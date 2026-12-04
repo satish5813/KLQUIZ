@@ -127,3 +127,15 @@ tr.hidden-test td { opacity: .6; }
 .watch-nocam { display: flex; align-items: center; justify-content: center; color: #ddd; font-size: 13px; text-align: center; }
 .watch-name { font-weight: 600; margin-top: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .watch-meta { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 4px 0; }
+
+/* Analysis (drill-down) */
+.crumbs { font-size: 1.05rem; font-weight: 600; display: flex; flex-wrap: wrap; gap: 2px; align-items: center; }
+.crumbs a { color: var(--kl-red-dark); text-decoration: none; }
+.crumbs a:hover { text-decoration: underline; }
+.analysis-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; margin: 14px 0; }
+.analysis-grid .card { margin: 0; }
+.table.kv td { padding: 6px 8px; }
+.table.kv td:first-child { color: var(--ink-2); }
+.table.kv td:last-child { text-align: right; }
+.table.kv td.red b { color: var(--kl-red); }
+tr.total-row td { background: #f2e6e8; border-top: 2px solid var(--line); }

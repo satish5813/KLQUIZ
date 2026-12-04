@@ -10,6 +10,7 @@ const { testWindowState, sectionsWithPaper, createAttempt, finalize } = require(
 const proctor = require('../proctor');
 const crm = require('../crm');
 const mailer = require('../mailer');
+const sched = require('../schedule');
 
 const router = express.Router();
 
@@ -84,6 +85,7 @@ router.post('/register', registerLimiter, (req, res) => {
     }
     const key = `app:${appNo}`;
     let student = get('SELECT * FROM students WHERE test_id = ? AND email = ?', test.id, key);
+    { const gate = sched.gateMessage(test, student); if (gate) fail(403, gate); }
     const listedFirst = waitingFromList(student);
     const returning = !!student && !listedFirst;
     if (listedFirst) {
@@ -116,6 +118,7 @@ router.post('/register', registerLimiter, (req, res) => {
     // Mobile is optional here: the application and hall ticket numbers identify the candidate.
     const mobile = String(b.mobile || '').trim() ? v.mobile(b.mobile, 'Mobile number') : '';
     let student = get('SELECT * FROM students WHERE test_id = ? AND application_no = ?', test.id, appNo);
+    { const gate = sched.gateMessage(test, student); if (gate) fail(403, gate); }
     const listedFirst = waitingFromList(student);
     const returning = !!student && !listedFirst;
     if (listedFirst) {
@@ -164,6 +167,7 @@ router.post('/register', registerLimiter, (req, res) => {
   if (!student && get('SELECT 1 FROM students WHERE test_id = ? AND listed = 1 LIMIT 1', test.id)) {
     fail(403, 'This email is not on the student list for this exam. Use the email you gave KL admissions, or contact the invigilator.');
   }
+  { const gate = sched.gateMessage(test, student); if (gate) fail(403, gate); }
   const listedFirst = waitingFromList(student);
   const returning = !!student && !listedFirst;
   if (listedFirst) {

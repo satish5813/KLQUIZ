@@ -341,6 +341,21 @@ if (!db.prepare('PRAGMA table_info(students)').all().some((c) => c.name === 'reg
     WHERE reg_ip IS NOT NULL OR crm_id IS NOT NULL;`);
 }
 
+// Exam schedule and profile from the uploaded student list (or the CRM): the candidate's exam date ('YYYY-MM-DD',
+// IST) and time slot, and where they come from, for the schedule view and the analysis reports.
+{
+  const have = db.prepare('PRAGMA table_info(students)').all().map((c) => c.name);
+  for (const col of ['exam_date', 'exam_slot', 'centre', 'state', 'district', 'city', 'zone', 'college', 'manager', 'course', 'pincode']) {
+    if (!have.includes(col)) db.exec(`ALTER TABLE students ADD COLUMN ${col} TEXT`);
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_students_date ON students(test_id, exam_date)');
+}
+// date_gate: a listed candidate may register only on or after their scheduled exam date (absentees of an earlier
+// date may still write later while the exam is open).
+if (!db.prepare('PRAGMA table_info(tests)').all().some((c) => c.name === 'date_gate')) {
+  db.exec('ALTER TABLE tests ADD COLUMN date_gate INTEGER NOT NULL DEFAULT 0');
+}
+
 // US dollar → rupee rate per day (IST), fetched automatically (server/fx.js). Each day's AI cost uses that day's rate.
 db.exec('CREATE TABLE IF NOT EXISTS fx_rates (day TEXT PRIMARY KEY, usd_inr REAL NOT NULL, source TEXT NOT NULL, fetched_at TEXT NOT NULL)');
 
