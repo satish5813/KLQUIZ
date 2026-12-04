@@ -67,7 +67,7 @@ spec:
             failureThreshold: 6
           resources:
             requests: {cpu: 50m, memory: 128Mi}
-            limits: {cpu: "2", memory: 768Mi}
+            limits: {cpu: "2", memory: 2Gi}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

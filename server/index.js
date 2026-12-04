@@ -62,6 +62,18 @@ if (CLIENT_IP_HEADER) {
   });
 }
 
+// A visitor on plain http:// (Cloudflare reports the scheme in CF-Visitor) is sent to https://: secure cookies and the
+// camera only work there. Requests without the header (probes, port-forward) are untouched.
+app.use((req, res, next) => {
+  const v = req.get('cf-visitor');
+  if (v && /"scheme"\s*:\s*"http"/.test(v) && (req.method === 'GET' || req.method === 'HEAD')) {
+    // The Host header itself (Cloudflare only routes our own domain here); never X-Forwarded-Host, which a client can set.
+    const host = String(req.headers.host || '').toLowerCase();
+    if (/^[a-z0-9.-]+$/.test(host)) return res.redirect(301, `https://${host}${req.originalUrl}`);
+  }
+  next();
+});
+
 app.use(helmet({
   contentSecurityPolicy: {
     directives: {
