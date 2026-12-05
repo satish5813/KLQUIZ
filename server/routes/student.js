@@ -427,7 +427,7 @@ const toDisplay = (perm, original) => (perm ? perm.indexOf(original) : original)
 
 // Leaving the exam screen once for more than AWAY_ONCE_MS, or for more than AWAY_TOTAL_MS in all, closes the exam
 // (only in exams that close on violations). The slack covers the network delay of the return request.
-const AWAY_ONCE_MS = 30000;
+const AWAY_ONCE_MS = 15000;
 const AWAY_TOTAL_MS = 180000;
 const AWAY_SLACK_MS = 3000;
 function closeAway(a, test) {

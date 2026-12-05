@@ -393,8 +393,7 @@
     if (!S.maxViolations || !S.awayOnce) return '';
     const gone = Math.floor((Date.now() - incidentAt) / 1000);
     const left = Math.max(0, Math.min(S.awayOnce - gone, S.awayTotal - S.awayUsed - gone));
-    return `Return within ${left} second(s), or your exam will be closed and submitted automatically. `
-      + `(Time away is limited to ${S.awayOnce} seconds at a time and ${Math.round(S.awayTotal / 60)} minutes in all.)`;
+    return `Return within ${left} second(s), or your exam will be closed and submitted automatically.`;
   }
 
   async function returnToExam() {
