@@ -10,7 +10,7 @@ resources:
   - backup.yaml
 images:
   - name: ghcr.io/satish5813/klquiz
-    newTag: "v1.5.20"
+    newTag: "v1.5.21"
 configMapGenerator:
   - name: klquiz-backup-scripts
     files:
