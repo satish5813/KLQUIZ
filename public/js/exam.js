@@ -115,6 +115,10 @@
         await Promise.race([d.requestFullscreen({ navigationUI: 'hide' }), new Promise((r) => setTimeout(r, 1500))]);
       }
     } catch { /* some mobile browsers do not support it; violations are still tracked */ }
+    // Keyboard lock (Chrome / Edge on computers): in full screen the exam receives Esc, Alt+Tab, the Windows key and
+    // other system keys instead of the browser / OS, so a single Esc no longer leaves full screen (the browser then
+    // asks to press and HOLD Esc) and Alt+Tab / Windows key do not switch away.
+    try { if (navigator.keyboard && navigator.keyboard.lock) await navigator.keyboard.lock(); } catch { /* not supported */ }
   }
 
   async function start() {
@@ -465,7 +469,9 @@
       const blocked = k === 'f12' || k === 'printscreen'
         || ((e.ctrlKey || e.metaKey) && ['c', 'v', 'x', 'u', 's', 'p', 'a', 'f', 'r'].includes(k))
         || ((e.ctrlKey || e.metaKey) && e.shiftKey && ['i', 'j', 'c', 'k'].includes(k))
-        || k === 'f5' || (e.altKey && k === 'arrowleft');
+        || k === 'f5' || (e.altKey && k === 'arrowleft')
+        // Caught by the keyboard lock in full screen: swallow them so nothing switches away.
+        || k === 'escape' || k === 'meta' || k === 'os' || (e.altKey && (k === 'tab' || k === 'f4')) || (e.ctrlKey && (k === 'w' || k === 'tab'));
       if (blocked) {
         e.preventDefault();
         e.stopPropagation();
