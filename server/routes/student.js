@@ -386,6 +386,10 @@ function autoFinalizeIfExpired(a) {
   return a;
 }
 
+// Candidates listed for an online centre ("PROCTOR ONLINE") write from home in an exam that also runs in campus labs:
+// for them the camera is required and lab mode (other people in the background are normal) is off.
+const atHome = (st) => /online/i.test((st && st.centre) || '');
+
 router.get('/exam', (req, res) => {
   const s = req.student;
   const test = get('SELECT * FROM tests WHERE id = ?', s.test_id);
@@ -395,8 +399,8 @@ router.get('/exam', (req, res) => {
     test: {
       id: test.id, name: test.name, exam_code: test.exam_code, description: test.description, duration_min: test.duration_min,
       marks_correct: test.marks_correct, marks_wrong: test.marks_wrong, max_violations: test.max_violations,
-      instructions: test.instructions, state: testWindowState(test), proctor_mode: test.proctor_mode, proctor_lab: !!test.proctor_lab,
-      camera_optional: !!test.camera_optional,
+      instructions: test.instructions, state: testWindowState(test), proctor_mode: test.proctor_mode, proctor_lab: !!test.proctor_lab && !atHome(s),
+      camera_optional: !!test.camera_optional && !atHome(s),
       sections: sectionsWithPaper(test.id).map((x) => ({ name: x.name, question_count: x.question_count })),
     },
     attempt: a ? { status: a.status, deadline_at: a.deadline_at } : null,
@@ -564,8 +568,8 @@ function proctoredAttempt(req) {
   const test = get('SELECT proctor_mode, proctor_lab, camera_optional FROM tests WHERE id = ?', a.test_id);
   if (!['ai', 'browser'].includes(test.proctor_mode)) fail(400, 'This exam is not proctored online');
   a.proctor_mode = test.proctor_mode;
-  a.proctor_lab = !!test.proctor_lab;
-  a.camera_optional = !!test.camera_optional;
+  a.proctor_lab = !!test.proctor_lab && !atHome(req.student);
+  a.camera_optional = !!test.camera_optional && !atHome(req.student);
   return a;
 }
 const b64 = (val, max, what) => {
