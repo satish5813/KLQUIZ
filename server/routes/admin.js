@@ -1150,7 +1150,8 @@ router.get('/attempts/:id/proctor', (req, res) => {
   res.json({
     student: { full_name: s.full_name, contact: shownEmail(s.email) || s.mobile },
     test: t,
-    attempt: { id: a.id, status: a.status, started_at: a.started_at, submitted_at: a.submitted_at, submit_reason: a.submit_reason, violations: a.violations, violation_log: JSON.parse(a.violation_log) },
+    attempt: { id: a.id, status: a.status, started_at: a.started_at, submitted_at: a.submitted_at, submit_reason: a.submit_reason, violations: a.violations, violation_log: JSON.parse(a.violation_log),
+      away_total_sec: Math.round((a.away_total_ms || 0) / 1000), away_max_sec: Math.round((a.away_max_ms || 0) / 1000) },
     summary: proctorSummary(a),
     events,
   });

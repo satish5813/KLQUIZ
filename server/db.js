@@ -355,6 +355,14 @@ if (!db.prepare('PRAGMA table_info(students)').all().some((c) => c.name === 'reg
 if (!db.prepare('PRAGMA table_info(tests)').all().some((c) => c.name === 'date_gate')) {
   db.exec('ALTER TABLE tests ADD COLUMN date_gate INTEGER NOT NULL DEFAULT 0');
 }
+// Time away from the exam screen: away_open_at is set when the candidate leaves (tab / window / full screen) and
+// cleared when they return; the totals let the server close an exam left for too long and show it in the report.
+{
+  const aCols = db.prepare('PRAGMA table_info(attempts)').all().map((c) => c.name);
+  for (const [col, def] of [['away_open_at', 'TEXT'], ['away_total_ms', 'INTEGER NOT NULL DEFAULT 0'], ['away_max_ms', 'INTEGER NOT NULL DEFAULT 0']]) {
+    if (!aCols.includes(col)) db.exec(`ALTER TABLE attempts ADD COLUMN ${col} ${def}`);
+  }
+}
 
 // US dollar → rupee rate per day (IST), fetched automatically (server/fx.js). Each day's AI cost uses that day's rate.
 // Meter for Gemini work other than proctoring: question generation, difficulty labels, syllabus drafts.

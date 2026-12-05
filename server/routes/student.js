@@ -421,11 +421,27 @@ router.post('/start', (req, res) => {
 
 const toDisplay = (perm, original) => (perm ? perm.indexOf(original) : original);
 
+// Leaving the exam screen once for more than AWAY_ONCE_MS, or for more than AWAY_TOTAL_MS in all, closes the exam
+// (only in exams that close on violations). The slack covers the network delay of the return request.
+const AWAY_ONCE_MS = 30000;
+const AWAY_TOTAL_MS = 180000;
+const AWAY_SLACK_MS = 3000;
+function closeAway(a, test) {
+  if (!a || a.status !== 'in_progress' || !a.away_open_at) return { a, ms: 0, over: false };
+  const ms = Math.max(0, Date.now() - Date.parse(a.away_open_at));
+  const total = (a.away_total_ms || 0) + ms;
+  run('UPDATE attempts SET away_open_at = NULL, away_total_ms = ?, away_max_ms = MAX(away_max_ms, ?) WHERE id = ?', total, ms, a.id);
+  const over = test.max_violations > 0 && (ms > AWAY_ONCE_MS + AWAY_SLACK_MS || total > AWAY_TOTAL_MS + AWAY_SLACK_MS);
+  return { a: over ? finalize(a.id, 'away') : { ...a, away_open_at: null, away_total_ms: total }, ms, total, over };
+}
+
 router.get('/paper', (req, res) => {
-  const a = autoFinalizeIfExpired(loadAttempt(req.student.id));
+  let a = autoFinalizeIfExpired(loadAttempt(req.student.id));
   if (!a) fail(409, 'Exam not started');
-  if (a.status === 'submitted') return res.json({ submitted: true });
   const test = get('SELECT * FROM tests WHERE id = ?', a.test_id);
+  // Reloading the page while the "you left the exam screen" warning is open counts as returning.
+  a = closeAway(a, test).a;
+  if (a.status === 'submitted') return res.json({ submitted: true });
   const order = JSON.parse(a.question_order);
   const maps = JSON.parse(a.option_maps);
   const answers = JSON.parse(a.answers);
@@ -456,6 +472,9 @@ router.get('/paper', (req, res) => {
     server_now: new Date().toISOString(),
     violations: a.violations,
     max_violations: test.max_violations,
+    away_once_sec: AWAY_ONCE_MS / 1000,
+    away_total_sec: AWAY_TOTAL_MS / 1000,
+    away_used_sec: Math.round((a.away_total_ms || 0) / 1000),
     marks_correct: test.marks_correct,
     marks_wrong: test.marks_wrong,
   });
@@ -504,6 +523,8 @@ router.post('/violation', (req, res) => {
   const type = VIOLATIONS.includes(req.body.type) ? req.body.type : 'other';
   const test = get('SELECT max_violations FROM tests WHERE id = ?', a.test_id);
   const log = JSON.parse(a.violation_log);
+  // The time away runs from the first event of an incident until the candidate returns (POST /return).
+  run('UPDATE attempts SET away_open_at = COALESCE(away_open_at, ?) WHERE id = ?', new Date().toISOString(), a.id);
   // Ignore bursts: blur + visibilitychange for one tab switch arrive together.
   const last = log[log.length - 1];
   if (last && Date.now() - Date.parse(last.at) < 2500) return res.json({ violations: a.violations, max: test.max_violations });
@@ -516,6 +537,15 @@ router.post('/violation', (req, res) => {
     return res.json({ violations: count, max: test.max_violations, auto_submitted: true });
   }
   res.json({ violations: count, max: test.max_violations });
+});
+
+// The candidate is back on the exam screen (pressed "Return to full screen & continue").
+router.post('/return', (req, res) => {
+  const a = activeAttempt(req.student.id);
+  const test = get('SELECT max_violations FROM tests WHERE id = ?', a.test_id);
+  const r = closeAway(a, test);
+  res.json({ away_sec: Math.round(r.ms / 1000), away_used_sec: Math.round((r.total || a.away_total_ms || 0) / 1000),
+    away_once_sec: AWAY_ONCE_MS / 1000, away_total_sec: AWAY_TOTAL_MS / 1000, auto_submitted: r.over });
 });
 
 // ---------- AI proctoring (online-from-home exams) ----------

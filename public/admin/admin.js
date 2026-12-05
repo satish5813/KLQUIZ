@@ -1399,7 +1399,7 @@ Columns needed: ${cols}` });
     body.append(
       el('div.stat-grid.mb', [
         stat(rs.length, 'Candidates submitted', ''), stat(rs.length ? rs[0].score : '—', `Top score / ${r.max_score}`, 'green'),
-        stat(avg.toFixed(2), 'Average score', ''), stat(rs.filter((x) => x.submit_reason === 'violations').length, 'Auto-submitted (violations)', 'red'),
+        stat(avg.toFixed(2), 'Average score', ''), stat(rs.filter((x) => x.submit_reason === 'violations' || x.submit_reason === 'away').length, 'Auto-submitted (violations / away)', 'red'),
       ]),
       el('div.card', [
         el('div.card-title', [el('h3', { text: 'Merit list' }), el('div.row', [
@@ -1901,6 +1901,7 @@ Columns needed: ${cols}` });
           el('div.row.mb', [
             riskBadge(s.risk), el('span.badge', { text: s.flags + ' findings' }), el('span.badge.red', { text: s.high + ' serious' }),
             el('span.badge.pending', { text: a.violations + ' tab/screen violations' }),
+            a.away_total_sec ? el('span.badge.pending', { text: `away ${a.away_total_sec}s in all (longest ${a.away_max_sec}s)` }) : null,
             el('span.badge.blue', { text: s.ai_calls + ' AI checks · ' + rupees(s.cost_inr) }),
           ]),
           el('p.small.muted', { text: d.test.exam_code + ' · ' + d.test.name + ' · ' + d.student.contact + ' · started ' + fmtDate(a.started_at)

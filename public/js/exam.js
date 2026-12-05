@@ -146,6 +146,9 @@
     S.offset = Date.parse(p.server_now) - Date.now();
     S.violations = p.violations;
     S.maxViolations = p.max_violations;
+    S.awayOnce = p.away_once_sec || 0;
+    S.awayTotal = p.away_total_sec || 0;
+    S.awayUsed = p.away_used_sec || 0;
     S.marks = [p.marks_correct, p.marks_wrong];
     // Resume at the first question not yet visited.
     outer: for (let si = 0; si < S.sections.length; si++) {
@@ -349,15 +352,17 @@
     if (S.submitting) return;
     S.submitting = true;
     const o = $('#fsOverlay');
-    clear(o.querySelector('.box')).append(el('h2', { text: why === 'time' ? 'Time is up!' : why === 'violations' ? 'Exam auto-submitted' : 'Submitting your exam…' }),
-      el('p', { text: why === 'violations' ? 'You exceeded the allowed number of tab/window switches.' : 'Saving your answers. Please do not close this window.' }), el('span.spinner'));
+    const auto = why === 'violations' || why === 'away';
+    clear(o.querySelector('.box')).append(el('h2', { text: why === 'time' ? 'Time is up!' : auto ? 'Exam auto-submitted' : 'Submitting your exam…' }),
+      el('p', { text: why === 'violations' ? 'You exceeded the allowed number of tab/window switches.'
+        : why === 'away' ? 'You stayed away from the exam screen for too long.' : 'Saving your answers. Please do not close this window.' }), el('span.spinner'));
     o.classList.remove('hidden');
     await flush();
     S.done = true;
     if (window.KLProctor) window.KLProctor.stop();
     for (let i = 0; i < 5; i++) {
       try {
-        if (why !== 'violations') await api('/api/student/submit', { method: 'POST' });
+        if (!auto) await api('/api/student/submit', { method: 'POST' });
         break;
       } catch (e) {
         if (e.status === 410 || e.status === 401) break;
@@ -380,21 +385,49 @@
   // screen is up, and for a short grace after the student returns, further events are not counted again.
   let incidentOpen = false;
   let graceUntil = 0;
+  let incidentAt = 0;
+  let awayTimer = null;
+
+  // Countdown on the warning screen: how long the candidate may stay away (once, and in all) before the exam closes.
+  function awayText() {
+    if (!S.maxViolations || !S.awayOnce) return '';
+    const gone = Math.floor((Date.now() - incidentAt) / 1000);
+    const left = Math.max(0, Math.min(S.awayOnce - gone, S.awayTotal - S.awayUsed - gone));
+    return `Return within ${left} second(s), or your exam will be closed and submitted automatically. `
+      + `(Time away is limited to ${S.awayOnce} seconds at a time and ${Math.round(S.awayTotal / 60)} minutes in all.)`;
+  }
+
+  async function returnToExam() {
+    try {
+      const r = await api('/api/student/return', { method: 'POST' });
+      S.awayUsed = r.away_used_sec;
+      if (r.auto_submitted) { submit('away'); return false; }
+    } catch (e) {
+      if (e.status === 410) { location.replace('/result.html'); return false; }
+    }
+    return true;
+  }
 
   // Blocking warning screen; the student must tap the button to return to the exam.
   function showGuard(title, text) {
     const o = $('#fsOverlay');
+    const timeLine = el('p', { style: 'font-weight:700;color:#ffe082', text: awayText() });
     clear(o.querySelector('.box')).append(
       el('h2', { text: `⚠ ${title}` }),
       el('p', { text }),
+      timeLine,
       el('button.btn.lg', { type: 'button', text: 'Return to full screen & continue', onclick: async () => {
         await enterFullscreen();
+        clearInterval(awayTimer);
+        if (!(await returnToExam())) return;
         // Phones that refuse full screen must not leave the student stuck behind this screen.
         o.classList.add('hidden');
         incidentOpen = false;
         graceUntil = Date.now() + 3000;
       } }),
     );
+    clearInterval(awayTimer);
+    if (timeLine.textContent) awayTimer = setInterval(() => { timeLine.textContent = awayText(); }, 1000);
     o.classList.remove('hidden');
   }
 
@@ -402,6 +435,7 @@
     if (!S.started || S.done || S.submitting) return;
     if (incidentOpen || Date.now() < graceUntil) return;
     incidentOpen = true;
+    incidentAt = Date.now();
     showGuard('You left the exam screen', 'Recording…');
     try {
       const r = await api('/api/student/violation', { method: 'POST', body: { type } });

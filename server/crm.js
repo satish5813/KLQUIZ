@@ -323,7 +323,7 @@ function resultPayload(s, t, event = 'result.published') {
     status: a.status === 'submitted' ? 'submitted' : 'in_progress',
     started_at: a.started_at,
     submitted_at: a.submitted_at,
-    submit_reason: { violations: 'violations', time_expired: 'time_up', test_closed: 'time_up', admin_forced: 'admin' }[a.submit_reason] || (a.submit_reason ? 'candidate' : null),
+    submit_reason: { violations: 'violations', away: 'violations', time_expired: 'time_up', test_closed: 'time_up', admin_forced: 'admin' }[a.submit_reason] || (a.submit_reason ? 'candidate' : null),
   };
   if (event === 'attempt.submitted') return out;
   const max = sections.reduce((x, sec) => x + sec.total * t.marks_correct, 0);

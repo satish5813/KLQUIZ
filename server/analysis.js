@@ -135,7 +135,7 @@ function metrics(rows) {
     accuracy_pct: pctOf(correct, correct + wrong), attempt_pct: pctOf(correct + wrong, correct + wrong + unans),
     avg_time_min: r1(avg(times)), median_time_min: r1(median(times)),
     ended_by_candidate: sCount((r) => r.submit_reason === 'candidate'), ended_time_over: sCount((r) => r.submit_reason === 'time_expired'),
-    ended_violations: sCount((r) => r.submit_reason === 'violations'), ended_by_admin: sCount((r) => r.submit_reason === 'admin_forced' || r.submit_reason === 'test_closed'),
+    ended_violations: sCount((r) => r.submit_reason === 'violations' || r.submit_reason === 'away'), ended_by_admin: sCount((r) => r.submit_reason === 'admin_forced' || r.submit_reason === 'test_closed'),
     with_violations: count((r) => r.started && r.violations > 0), avg_violations: started ? r2(rows.reduce((m, r) => m + (r.started ? r.violations || 0 : 0), 0) / started) : null,
     ai_flags: rows.reduce((m, r) => m + (r.proctor_flags || 0), 0), high_risk: count((r) => r.proctor_high > 0), high_risk_pct: pctOf(count((r) => r.proctor_high > 0), started),
     camera, face, otp_sent: rows.reduce((m, r) => m + r.otp_sent, 0), otp_failed: rows.reduce((m, r) => m + r.otp_failed, 0), retakes: rows.reduce((m, r) => m + r.retakes, 0),

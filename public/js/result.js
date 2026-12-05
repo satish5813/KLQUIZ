@@ -1,7 +1,7 @@
 (function () {
   const { api, el, clear, $, fmtDate, fmtDuration } = KL;
   const out = $('#out');
-  const REASONS = { candidate: 'Submitted by you', time_expired: 'Auto-submitted: time over', violations: 'Auto-submitted: too many tab/window switches', test_closed: 'Submitted when the exam was closed', admin_forced: 'Submitted by the invigilator' };
+  const REASONS = { candidate: 'Submitted by you', time_expired: 'Auto-submitted: time over', violations: 'Auto-submitted: too many tab/window switches', away: 'Auto-submitted: away from the exam screen for too long', test_closed: 'Submitted when the exam was closed', admin_forced: 'Submitted by the invigilator' };
 
   $('#logoutBtn').addEventListener('click', async () => {
     await api('/api/student/logout', { method: 'POST' }).catch(() => {});
