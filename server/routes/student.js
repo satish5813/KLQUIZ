@@ -39,9 +39,17 @@ const STATE_MSG = {
 const shownContact = (e) => (e.startsWith('name-only:') ? '' : e.startsWith('app:') ? `Application No ${e.slice(4)}` : e);
 
 // ---------- public ----------
+// Order on the exam portal: campus Phase 1 exams (hall ticket) first, then Edmission Online (CRM); within each,
+// KLEEE, KLNEET, KLGBS, KLBSAT, KLECET, then any other exam.
+const EXAM_ORDER = ['KLEEE', 'KLNEET', 'KLGBS', 'KLBSAT', 'KLECET'];
+const portalRank = (t) => [t.registration_mode === 'crm' ? 1 : 0,
+  EXAM_ORDER.indexOf(String(t.exam_code || '').toUpperCase()) + 1 || EXAM_ORDER.length + 1, t.id];
+const byPortalRank = (x, y) => { const a = portalRank(x), b = portalRank(y); return a[0] - b[0] || a[1] - b[1] || a[2] - b[2]; };
+
 router.get('/tests', (req, res) => {
-  const tests = all("SELECT * FROM tests WHERE status = 'live' ORDER BY start_at, id")
+  const tests = all("SELECT * FROM tests WHERE status = 'live'")
     .filter((t) => testWindowState(t) !== 'ended')
+    .sort(byPortalRank)
     .map((t) => ({
       id: t.id, name: t.name, exam_code: t.exam_code, description: t.description, duration_min: t.duration_min,
       start_at: t.start_at, end_at: t.end_at, state: testWindowState(t), registration_mode: t.registration_mode,
