@@ -424,6 +424,7 @@ router.post('/start', (req, res) => {
   if (state !== 'open') fail(403, STATE_MSG[state]);
   if (s.revoked) fail(403, 'Your registration for this exam has been cancelled. Please contact KL admissions.');
   if (s.crm_id && faceRequired(s, test)) fail(403, 'Please complete the face check first: open your exam link again.');
+  { const gate = sched.gateMessage(test, s); if (gate) fail(403, gate); }
   a = tx(() => createAttempt(s, test, { ip: req.ip, ua: req.get('User-Agent') }));
   if (s.crm_id && FACE_RESULT_KIND[s.face_status]) {
     proctor.addEvent(a, 'ai', FACE_RESULT_KIND[s.face_status], `Face check before the exam (${s.face_tries} photo(s))`, s.face_file);

@@ -94,11 +94,31 @@ function upcoming(days = 7) {
   return { today, listed: listed.map((r) => ({ ...r, label: fmtDay(r.day) })), windows };
 }
 
-// May this listed candidate register today? (tests.date_gate)
+// Start of a time slot in minutes after midnight ("10:00 AM – 01:00 PM" -> 600); null when it cannot be read.
+function slotStartMin(slot) {
+  const m = String(slot || '').match(/^\s*(\d{1,2})[:.](\d{2})\s*([ap])\.?\s*m/i);
+  if (!m) return null;
+  const h = (+m[1] % 12) + (/p/i.test(m[3]) ? 12 : 0);
+  return h * 60 + +m[2];
+}
+// Minutes before the slot start from which a candidate may log in (reporting time).
+const SLOT_EARLY_MIN = Number(process.env.SLOT_EARLY_MIN || 30);
+const hhmm = (min) => { const h = Math.floor(min / 60), mm = min % 60; return `${pad(((h + 11) % 12) + 1)}:${pad(mm)} ${h < 12 ? 'AM' : 'PM'}`; };
+
+// May this listed candidate register / start now? (tests.date_gate) Not before the exam date, and on any day not
+// before the time slot (less the reporting time), so nobody writes at night or early in the morning.
 function gateMessage(test, student) {
   if (!test.date_gate || !student || !student.exam_date) return null;
-  if (student.exam_date <= istToday()) return null;
-  return `Your exam is scheduled on ${fmtDay(student.exam_date)}${student.exam_slot ? `, ${student.exam_slot}` : ''}. Please come back on that day.`;
+  if (student.exam_date > istToday()) {
+    return `Your exam is scheduled on ${fmtDay(student.exam_date)}${student.exam_slot ? `, ${student.exam_slot}` : ''}. Please come back on that day.`;
+  }
+  const start = slotStartMin(student.exam_slot);
+  if (start === null) return null;
+  const ist = new Date(Date.now() + 330 * 60e3);
+  const nowMin = ist.getUTCHours() * 60 + ist.getUTCMinutes();
+  const opens = Math.max(0, start - SLOT_EARLY_MIN);
+  if (nowMin >= opens) return null;
+  return `Your exam starts at ${hhmm(start)} (${student.exam_slot}). You can log in from ${hhmm(opens)}. Please come back then.`;
 }
 
 const hasSchedule = (testId) => !!get('SELECT 1 FROM students WHERE test_id = ? AND exam_date IS NOT NULL LIMIT 1', testId);
