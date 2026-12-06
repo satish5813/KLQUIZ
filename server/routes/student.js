@@ -388,7 +388,15 @@ function autoFinalizeIfExpired(a) {
 
 // Candidates listed for an online centre ("PROCTOR ONLINE") write from home in an exam that also runs in campus labs:
 // for them the camera is required and lab mode (other people in the background are normal) is off.
-const atHome = (st) => /online/i.test((st && st.centre) || '');
+// A campus-centre candidate who is not on the campus network (e.g. at home on mobile data) is treated the same way:
+// the pass key is shared, so the centre alone does not prove the candidate is sitting in a supervised lab.
+const CAMPUS_NETS = (process.env.CAMPUS_IP_PREFIXES || '103.206.105.,45.249.79.,138.252.33.').split(',').map((x) => x.trim()).filter(Boolean);
+const onCampusNet = (ip) => { const s = String(ip || '').replace(/^::ffff:/, ''); return CAMPUS_NETS.some((p) => s.startsWith(p)); };
+const atHome = (st, ip) => {
+  const centre = (st && st.centre) || '';
+  if (/online/i.test(centre)) return true;
+  return /campus/i.test(centre) && !onCampusNet(ip);
+};
 
 router.get('/exam', (req, res) => {
   const s = req.student;
@@ -399,8 +407,8 @@ router.get('/exam', (req, res) => {
     test: {
       id: test.id, name: test.name, exam_code: test.exam_code, description: test.description, duration_min: test.duration_min,
       marks_correct: test.marks_correct, marks_wrong: test.marks_wrong, max_violations: test.max_violations,
-      instructions: test.instructions, state: testWindowState(test), proctor_mode: test.proctor_mode, proctor_lab: !!test.proctor_lab && !atHome(s),
-      camera_optional: !!test.camera_optional && !atHome(s),
+      instructions: test.instructions, state: testWindowState(test), proctor_mode: test.proctor_mode, proctor_lab: !!test.proctor_lab && !atHome(s, req.ip),
+      camera_optional: !!test.camera_optional && !atHome(s, req.ip),
       sections: sectionsWithPaper(test.id).map((x) => ({ name: x.name, question_count: x.question_count })),
     },
     attempt: a ? { status: a.status, deadline_at: a.deadline_at } : null,
@@ -568,8 +576,8 @@ function proctoredAttempt(req) {
   const test = get('SELECT proctor_mode, proctor_lab, camera_optional FROM tests WHERE id = ?', a.test_id);
   if (!['ai', 'browser'].includes(test.proctor_mode)) fail(400, 'This exam is not proctored online');
   a.proctor_mode = test.proctor_mode;
-  a.proctor_lab = !!test.proctor_lab && !atHome(req.student);
-  a.camera_optional = !!test.camera_optional && !atHome(req.student);
+  a.proctor_lab = !!test.proctor_lab && !atHome(req.student, req.ip);
+  a.camera_optional = !!test.camera_optional && !atHome(req.student, req.ip);
   return a;
 }
 const b64 = (val, max, what) => {
