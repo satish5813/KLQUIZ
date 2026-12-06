@@ -355,6 +355,11 @@ if (!db.prepare('PRAGMA table_info(students)').all().some((c) => c.name === 'reg
 if (!db.prepare('PRAGMA table_info(tests)').all().some((c) => c.name === 'date_gate')) {
   db.exec('ALTER TABLE tests ADD COLUMN date_gate INTEGER NOT NULL DEFAULT 0');
 }
+// Daily exam hours in India time ('09:30' to '17:30'): outside them nobody may log in or start, on any day and from
+// any country. A candidate who has already started may resume. NULL = no daily hours.
+if (!db.prepare('PRAGMA table_info(tests)').all().some((c) => c.name === 'daily_from')) {
+  db.exec('ALTER TABLE tests ADD COLUMN daily_from TEXT; ALTER TABLE tests ADD COLUMN daily_to TEXT;');
+}
 // Time away from the exam screen: away_open_at is set when the candidate leaves (tab / window / full screen) and
 // cleared when they return; the totals let the server close an exam left for too long and show it in the report.
 {

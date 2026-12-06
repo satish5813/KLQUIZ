@@ -331,6 +331,13 @@ router.put('/tests/:id', (req, res) => {
   if (b.reg_close_at !== undefined) fields.reg_close_at = v.isoDate(b.reg_close_at, 'Registration closes');
   if (b.face_match !== undefined) fields.face_match = b.face_match ? 1 : 0;
   if (b.date_gate !== undefined) fields.date_gate = b.date_gate ? 1 : 0;
+  if (b.daily_from !== undefined || b.daily_to !== undefined) {
+    const hm = (x, label) => { const s = String(x || '').trim(); if (s && !/^([01]\d|2[0-3]):[0-5]\d$/.test(s)) fail(400, `${label}: use a time like 09:30`); return s || null; };
+    fields.daily_from = hm(b.daily_from, 'Daily exam hours from');
+    fields.daily_to = hm(b.daily_to, 'Daily exam hours to');
+    if (!fields.daily_from !== !fields.daily_to) fail(400, 'Daily exam hours: give both times, or leave both empty');
+    if (fields.daily_from && fields.daily_from >= fields.daily_to) fail(400, 'Daily exam hours: the closing time must be after the opening time');
+  }
   if (fields.registration_mode === 'crm' && !(fields.public_code ?? t.public_code)) fail(400, 'Set the CRM exam code (e.g. KLEEE-2027-S2) for a CRM exam');
   if (fields.reg_close_at && fields.end_at && fields.reg_close_at > fields.end_at) fail(400, 'Registration must close before the exam window closes');
   if (fields.public_code && get('SELECT 1 FROM tests WHERE public_code = ? AND id <> ?', fields.public_code, t.id)) fail(409, 'That CRM exam code is already used by another test');

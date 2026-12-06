@@ -514,6 +514,8 @@
       proctor_lab: el('input', { type: 'checkbox', checked: !!t.proctor_lab }),
       camera_optional: el('input', { type: 'checkbox', checked: !!t.camera_optional }),
       date_gate: el('input', { type: 'checkbox', checked: !!t.date_gate }),
+      daily_from: el('input', { type: 'time', value: t.daily_from || '' }),
+      daily_to: el('input', { type: 'time', value: t.daily_to || '' }),
       shuffle_options: el('input', { type: 'checkbox', checked: t.shuffle_options }),
       show_result: el('input', { type: 'checkbox', checked: t.show_result }),
       instructions: el('textarea', { rows: 9, value: t.instructions, maxlength: 8000 }),
@@ -617,7 +619,7 @@
       await api(`/api/admin/tests/${t.id}`, { method: 'PUT', body: {
         name: f.name.value, description: f.description.value, duration_min: Number(f.duration_min.value),
         marks_correct: Number(f.marks_correct.value), marks_wrong: Number(f.marks_wrong.value), max_violations: Number(f.max_violations.value),
-        mix_easy: Number(f.mix_easy.value), mix_medium: Number(f.mix_medium.value), mix_hard: Number(f.mix_hard.value), selection_mode: f.selection_mode.value, registration_mode: f.registration_mode.value, proctor_mode: f.proctor_mode.value, proctor_lab: f.proctor_lab.checked, camera_optional: f.camera_optional.checked, date_gate: f.date_gate.checked,
+        mix_easy: Number(f.mix_easy.value), mix_medium: Number(f.mix_medium.value), mix_hard: Number(f.mix_hard.value), selection_mode: f.selection_mode.value, registration_mode: f.registration_mode.value, proctor_mode: f.proctor_mode.value, proctor_lab: f.proctor_lab.checked, camera_optional: f.camera_optional.checked, date_gate: f.date_gate.checked, daily_from: f.daily_from.value, daily_to: f.daily_to.value,
         start_at: f.start_at.value ? new Date(f.start_at.value).toISOString() : null,
         end_at: f.end_at.value ? new Date(f.end_at.value).toISOString() : null,
         shuffle_questions: f.shuffle_questions.checked, shuffle_options: f.shuffle_options.checked, show_result: f.show_result.checked,
@@ -639,6 +641,10 @@
         el('div.grid-2', [
           field('Exam window opens', f.start_at, 'Leave empty to allow any time while live'),
           field('Exam window closes', f.end_at, 'Attempts are force-submitted at this time'),
+        ]),
+        el('div.grid-2', [
+          field('Daily exam hours from (India time)', f.daily_from, 'Every day, nobody can log in or start before this time, in India or abroad. Leave both empty for no daily hours.'),
+          field('Daily exam hours to (India time)', f.daily_to, 'No new login or start after this time. A candidate who has already started can finish.'),
         ]),
         el('div.grid-2', [
           field('Registration form', f.registration_mode, 'Name only: candidates type just their name (then the pass key). Use for trials; real exams need full details.'),

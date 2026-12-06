@@ -281,6 +281,7 @@ router.post('/crm/lookup', crmLimiter, (req, res) => {
 router.post('/crm/otp', crmLimiter, async (req, res) => {
   const { st, test } = findCrmStudent(req.body);
   crmWindowCheck(test);
+  { const gate = sched.gateMessage(test, st); if (gate) fail(403, gate); }
   const a = get('SELECT status FROM attempts WHERE student_id = ?', st.id);
   if (a && a.status === 'submitted') fail(409, 'You have already submitted this exam.');
   if (lockedOut(st)) fail(429, 'Too many wrong codes. Please wait 15 minutes and try again.');

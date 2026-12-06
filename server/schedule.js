@@ -104,19 +104,33 @@ function slotTimes(slot) {
 const SLOT_EARLY_MIN = Number(process.env.SLOT_EARLY_MIN || 30);
 const hhmm = (min) => { const h = Math.floor(min / 60), mm = min % 60; return `${pad(((h + 11) % 12) + 1)}:${pad(mm)} ${h < 12 ? 'AM' : 'PM'}`; };
 
+const istNowMin = () => { const ist = new Date(Date.now() + 330 * 60e3); return ist.getUTCHours() * 60 + ist.getUTCMinutes(); };
+const hmMin = (s) => { const m = String(s || '').match(/^(\d{2}):(\d{2})$/); return m ? +m[1] * 60 + +m[2] : null; };
+// Daily exam hours (tests.daily_from / daily_to, India time): the same for candidates in India and abroad.
+function hoursMessage(test) {
+  const from = hmMin(test.daily_from), to = hmMin(test.daily_to);
+  if (from === null || to === null || from >= to) return null;
+  const now = istNowMin();
+  const span = `${hhmm(from)} to ${hhmm(to)} IST`;
+  if (now < from) return `The exam opens at ${hhmm(from)} India time (IST). Exam hours: ${span}. Please come back then.`;
+  if (now >= to) return `Today's exam hours are over (${span}). Please come back tomorrow from ${hhmm(from)} India time (IST).`;
+  return null;
+}
+
 // May this listed candidate register / start now? (tests.date_gate) Not before the exam date, and on any day only
 // within the time slot: from the slot start (less the reporting time) to the slot end, so nobody writes at night,
 // early in the morning or after the slot. A candidate who has already started (or was reopened) may always resume.
 function gateMessage(test, student) {
+  if (student && get('SELECT 1 FROM attempts WHERE student_id = ?', student.id)) return null;
+  const hours = hoursMessage(test);
+  if (hours) return hours;
   if (!test.date_gate || !student || !student.exam_date) return null;
-  if (get('SELECT 1 FROM attempts WHERE student_id = ?', student.id)) return null;
   if (student.exam_date > istToday()) {
     return `Your exam is scheduled on ${fmtDay(student.exam_date)}${student.exam_slot ? `, ${student.exam_slot}` : ''}. Please come back on that day.`;
   }
   const [start, end] = slotTimes(student.exam_slot);
   if (start === undefined) return null;
-  const ist = new Date(Date.now() + 330 * 60e3);
-  const nowMin = ist.getUTCHours() * 60 + ist.getUTCMinutes();
+  const nowMin = istNowMin();
   const opens = Math.max(0, start - SLOT_EARLY_MIN);
   if (nowMin < opens) return `Your exam starts at ${hhmm(start)} (${student.exam_slot}). You can log in from ${hhmm(opens)}. Please come back then.`;
   if (end !== undefined && end > start && nowMin >= end) {
@@ -127,4 +141,4 @@ function gateMessage(test, student) {
 
 const hasSchedule = (testId) => !!get('SELECT 1 FROM students WHERE test_id = ? AND exam_date IS NOT NULL LIMIT 1', testId);
 
-module.exports = { PROFILE_COLS, NOT_PROFILE, parseExamDate, cleanSlot, clean, scheduleOf, upcoming, gateMessage, slotTimes, istToday, fmtDay, hasSchedule };
+module.exports = { PROFILE_COLS, NOT_PROFILE, parseExamDate, cleanSlot, clean, scheduleOf, upcoming, gateMessage, hoursMessage, slotTimes, istToday, fmtDay, hasSchedule };
