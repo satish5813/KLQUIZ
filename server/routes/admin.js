@@ -82,6 +82,10 @@ const logAction = (req, action, a, detail = '') => {
   run('INSERT INTO admin_actions (at, admin, action, test_id, student_id, student_name, detail) VALUES (?, ?, ?, ?, ?, ?, ?)',
     new Date().toISOString(), req.admin.username, action, a.test_id, a.student_id, s.full_name || '', String(detail || '').slice(0, 300));
 };
+// A change to the exam itself (not to one candidate), kept in the same audit log.
+const logTestAction = (req, action, testId, detail = '') => run(
+  'INSERT INTO admin_actions (at, admin, action, test_id, student_id, student_name, detail) VALUES (?, ?, ?, ?, NULL, ?, ?)',
+  new Date().toISOString(), req.admin.username, action, testId, '', String(detail || '').slice(0, 300));
 
 router.post('/password', async (req, res) => {
   const current = v.str(req.body.current, 'Current password', { max: 200 });
@@ -332,9 +336,14 @@ router.put('/tests/:id', (req, res) => {
   if (fields.public_code && get('SELECT 1 FROM tests WHERE public_code = ? AND id <> ?', fields.public_code, t.id)) fail(409, 'That CRM exam code is already used by another test');
   checkWindow(fields.start_at, fields.end_at, fields.duration_min);
   if (fields.mix_easy + fields.mix_medium + fields.mix_hard !== 100) fail(400, 'Easy + Medium + Hard must add up to 100%');
-  if (locked && ['mix_easy', 'mix_medium', 'mix_hard', 'selection_mode'].some((k) => fields[k] !== t[k])) {
-    fail(409, 'Paper moderation cannot change after candidates have started the exam');
+  // One paper for everyone: a live exam must not switch to it before that paper is complete, or nobody could start.
+  if (fields.selection_mode === 'fixed' && t.selection_mode !== 'fixed' && t.status === 'live'
+    && sectionsWithPaper(t.id).some((s) => s.paper_count < s.question_count)) {
+    fail(409, 'Build the question paper first (Question paper tab), then choose "Same question paper for all students".');
   }
+  // Paper moderation (mix, random set / one paper) may change while the exam runs: every attempt keeps the paper it
+  // was given, so only candidates who start afterwards are affected. The change is logged.
+  const modeChanged = locked && ['mix_easy', 'mix_medium', 'mix_hard', 'selection_mode'].some((k) => fields[k] !== t[k]);
   if (locked && (fields.marks_correct !== t.marks_correct || fields.marks_wrong !== t.marks_wrong)) {
     fail(409, 'Marking scheme cannot change after candidates have started the exam');
   }
@@ -361,6 +370,9 @@ router.put('/tests/:id', (req, res) => {
     });
     existing.filter((e) => !keep.has(e.id)).forEach((e) => run('DELETE FROM test_sections WHERE id = ?', e.id));
   });
+  if (modeChanged) {
+    logTestAction(req, 'paper_mode', t.id, `${t.selection_mode} ${t.mix_easy}/${t.mix_medium}/${t.mix_hard} -> ${fields.selection_mode} ${fields.mix_easy}/${fields.mix_medium}/${fields.mix_hard}`);
+  }
   res.json({ ok: true });
 });
 
@@ -777,16 +789,24 @@ router.get('/tests/:id/paper', (req, res) => {
 
 // Pull approved questions from the bank into the paper. Questions not yet used in any other
 // paper are preferred so repeated sittings get fresh questions.
+// Allowed after candidates have started (the exam section re-pulls and sets the paper): each attempt keeps its own
+// copy of the questions, so only candidates who start after the re-pull get the new paper.
 router.post('/tests/:id/paper/build', (req, res) => {
   const t = loadTest(req.params.id);
-  if (hasAttempts(t.id)) fail(409, 'Candidates have already started this test; the paper is locked.');
   const onlySection = req.body.section_id ? Number(req.body.section_id) : null;
   const report = tx(() => sectionsWithPaper(t.id).filter((s) => !onlySection || s.id === onlySection).map((s) => {
     run('DELETE FROM test_questions WHERE section_id = ?', s.id);
     const { qids } = pickQuestions(t, s, { preferUnused: true });
+    // A live one-paper exam must never be left with a short section (nobody could start): keep the old paper instead.
+    if (qids.length < s.question_count && t.selection_mode === 'fixed' && t.status === 'live') {
+      fail(409, `Not enough approved questions in ${s.name} (${qids.length}/${s.question_count}). The current paper is kept.`);
+    }
     qids.forEach((qid, i) => run('INSERT INTO test_questions (test_id, section_id, question_id, sort) VALUES (?, ?, ?, ?)', t.id, s.id, qid, i));
     return { section: s.name, required: s.question_count, pulled: qids.length };
   }));
+  if (hasAttempts(t.id)) {
+    logTestAction(req, 'paper_repull', t.id, onlySection ? `Re-pulled section ${report.map((r) => r.section).join(', ')}` : 'Rebuilt the entire paper');
+  }
   res.json({ report });
 });
 

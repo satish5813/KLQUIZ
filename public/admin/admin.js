@@ -485,7 +485,7 @@
       el('nav.tabs', TABS.filter(([k]) => k !== 'spot' || hasSpot(t)).map(([k, label]) => el(`a${k === tab ? '.active' : ''}`, { href: `#/test/${id}/${k}`, text: label }))),
       body,
     );
-    if (t.locked && tab !== 'dashboard') body.appendChild(el('div.alert.warn', { text: 'Candidates have started this test. The question paper, sections and marking scheme are locked.' }));
+    if (t.locked && tab !== 'dashboard') body.appendChild(el('div.alert.warn', { text: 'Candidates have started this test. Sections and the marking scheme are locked. The question paper can still be re-pulled and the question selection changed: candidates who have started keep their paper, and those who start afterwards get the new one.' }));
     const tabs = { dashboard: tabDashboard, setup: tabSetup, bank: tabBank, paper: tabPaper, access: tabAccess, students: tabStudents, schedule: tabSchedule, spot: tabSpot, results: tabResults, proctoring: tabProctoring };
     await (tabs[tab] || tabSetup)(t, body);
   }
@@ -517,9 +517,9 @@
       shuffle_options: el('input', { type: 'checkbox', checked: t.shuffle_options }),
       show_result: el('input', { type: 'checkbox', checked: t.show_result }),
       instructions: el('textarea', { rows: 9, value: t.instructions, maxlength: 8000 }),
-      mix_easy: el('input', { type: 'number', value: t.mix_easy, min: 0, max: 100, disabled: t.locked }),
-      mix_medium: el('input', { type: 'number', value: t.mix_medium, min: 0, max: 100, disabled: t.locked }),
-      mix_hard: el('input', { type: 'number', value: t.mix_hard, min: 0, max: 100, disabled: t.locked }),
+      mix_easy: el('input', { type: 'number', value: t.mix_easy, min: 0, max: 100 }),
+      mix_medium: el('input', { type: 'number', value: t.mix_medium, min: 0, max: 100 }),
+      mix_hard: el('input', { type: 'number', value: t.mix_hard, min: 0, max: 100 }),
       registration_mode: el('select', [
         el('option', { value: 'full', text: 'Full details (name, address, email, mobiles)', selected: !['name_only', 'contact', 'application', 'hallticket', 'crm'].includes(t.registration_mode) }),
         el('option', { value: 'contact', text: 'Name, email and mobile', selected: t.registration_mode === 'contact' }),
@@ -538,7 +538,7 @@
         el('option', { value: 'browser', text: 'Online from home — video proctoring in the browser (no AI cost)', selected: t.proctor_mode === 'browser' }),
         el('option', { value: 'ai', text: 'Online from home — video proctoring + Gemini AI photo check every 60 s', selected: t.proctor_mode === 'ai' }),
       ]),
-      selection_mode: el('select', { disabled: t.locked }, [
+      selection_mode: el('select', [
         el('option', { value: 'random', text: 'Random set for every student (same difficulty mix)', selected: t.selection_mode === 'random' }),
         el('option', { value: 'fixed', text: 'Same question paper for all students (order shuffled)', selected: t.selection_mode === 'fixed' }),
       ]),
@@ -883,7 +883,9 @@
     const inPaper = t.sections.reduce((a, s) => a + s.paper_count, 0);
     const build = (sectionId) => handle(async (ev) => {
       const btn = ev.currentTarget;
-      if (inPaper && !sectionId && !(await confirmBox('Rebuild paper', 'This replaces the current paper with a fresh random pull from the approved bank.', 'Rebuild'))) return;
+      const started = t.locked ? ' Candidates who have already started keep the paper they were given; candidates who start after this get the new paper.' : '';
+      if (inPaper && !sectionId && !(await confirmBox('Rebuild paper', `This replaces the current paper with a fresh random pull from the approved bank.${started}`, 'Rebuild'))) return;
+      if (t.locked && sectionId && !(await confirmBox('Re-pull section', `This replaces this section's questions with a fresh pull from the approved bank.${started}`, 'Re-pull'))) return;
       await withBusy(btn, async () => {
         const r = await api(`/api/admin/tests/${t.id}/paper/build`, { method: 'POST', body: sectionId ? { section_id: sectionId } : {} });
         const short = r.report.filter((x) => x.pulled < x.required);
@@ -893,13 +895,13 @@
       });
     });
     if (t.selection_mode === 'random') {
-      body.appendChild(el('div.alert.info', { text: `Random mode: every student gets their own set drawn from the approved bank (Easy ${t.mix_easy}% · Medium ${t.mix_medium}% · Hard ${t.mix_hard}%). You don't need to build a paper — "Build" below only creates a sample paper so you can preview what a student sees.` }));
+      body.appendChild(el('div.alert.info', { text: `Random mode: every student gets their own set drawn from the approved bank (Easy ${t.mix_easy}% · Medium ${t.mix_medium}% · Hard ${t.mix_hard}%). You don't need to build a paper — "Build" below only creates a sample paper so you can preview what a student sees. To give every candidate the paper set here, build it, then in Setup choose "Same question paper for all students".` }));
     }
     body.append(
       el('div.card', [
         el('div.card-title', [
           el('div', [el('h3', { text: `${t.selection_mode === 'random' ? 'Sample paper' : 'Question paper'} — ${inPaper}/${total} questions` }), el('div.small.muted', { text: 'Questions are pulled randomly from approved bank questions, preferring ones not used in other papers.' })]),
-          el('button.btn', { type: 'button', text: inPaper ? 'Rebuild entire paper' : 'Build question paper', disabled: t.locked, onclick: build(null) }),
+          el('button.btn', { type: 'button', text: inPaper ? 'Rebuild entire paper' : 'Build question paper', onclick: build(null) }),
         ]),
         el('div.table-wrap', el('table.table', [
           el('thead', el('tr', ['Section', 'Required', 'In paper', 'Approved in bank', ''].map((h) => el('th', { text: h })))),
@@ -907,7 +909,7 @@
             el('td', el('b', { text: s.name })), el('td', { text: s.question_count }),
             el('td', el(`span.badge.${s.paper_count >= s.question_count ? 'approved' : 'pending'}`, { text: s.paper_count })),
             el('td', { text: s.bank_approved }),
-            el('td', el('button.btn.secondary.sm', { type: 'button', text: 'Re-pull section', disabled: t.locked, onclick: build(s.id) })),
+            el('td', el('button.btn.secondary.sm', { type: 'button', text: 'Re-pull section', onclick: build(s.id) })),
           ]))),
         ])),
       ]),
