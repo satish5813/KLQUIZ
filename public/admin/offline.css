@@ -23,3 +23,23 @@
 .off-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0 12px; }
 .off-note { font-size: 13px; }
 @media (max-width: 640px) { .off-q .opts { grid-template-columns: 1fr; } }
+/* New offline exam: one tile per KL Admissions exam */
+.off-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(205px, 1fr)); gap: 12px; margin: 12px 0 16px; }
+.off-tile { position: relative; border: 1.5px solid #dde3ea; border-radius: 12px; padding: 12px 14px 12px; background: #fff; cursor: pointer; display: flex; flex-direction: column; gap: 6px; transition: border-color .15s, box-shadow .15s, transform .15s; outline: none; }
+.off-tile:hover { border-color: #9fb3cc; transform: translateY(-1px); }
+.off-tile:focus-visible { box-shadow: 0 0 0 3px rgba(26, 54, 93, .25); }
+.off-tile.on { border-color: #1a365d; box-shadow: 0 0 0 3px rgba(26, 54, 93, .14); background: #f7faff; }
+.off-tile.on::after { content: '✓'; position: absolute; top: -9px; right: -9px; width: 22px; height: 22px; border-radius: 50%; background: #1a365d; color: #fff; font-size: 13px; font-weight: 700; display: grid; place-items: center; }
+.off-tile-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.off-code { font-size: 18px; font-weight: 800; color: #1a365d; letter-spacing: .3px; }
+.off-mode { font-size: 11px; font-weight: 600; border-radius: 999px; padding: 2px 8px; background: #eef1f5; color: #4a5568; white-space: nowrap; }
+.off-mode.both { background: #e6f4ec; color: #1a7f4b; }
+.off-depts { font-size: 12.5px; color: #4a5568; line-height: 1.35; min-height: 34px; }
+.off-branch-row { display: flex; align-items: center; gap: 6px; }
+.off-branch { min-width: 90px; font-size: 12.5px; padding: 3px 6px; }
+.off-pills { display: flex; flex-wrap: wrap; gap: 4px; }
+.off-pill { font-size: 11.5px; background: #f1f4f8; border: 1px solid #e3e8ef; border-radius: 6px; padding: 1px 6px; color: #2d3748; }
+.off-tile-meta { margin-top: auto; padding-top: 4px; border-top: 1px dashed #e3e8ef; font-size: 12.5px; font-weight: 600; color: #1a365d; }
+.off-form { display: grid; grid-template-columns: 110px 130px 110px 1fr; gap: 12px; align-items: start; }
+.off-summary { margin-top: 10px; font-size: 13px; background: #f7faff; border: 1px solid #dbe4f0; border-left: 4px solid #1a365d; border-radius: 8px; padding: 8px 12px; color: #1a365d; }
+@media (max-width: 700px) { .off-form { grid-template-columns: 1fr 1fr; } }

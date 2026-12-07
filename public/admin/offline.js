@@ -68,30 +68,82 @@
     );
   }
 
+  // The KL Admissions exams (one tile each; KLECET picks its branch), then phases, sets and year.
   function newSeriesCard(sources) {
-    const src = el('select', sources.map((t) => el('option', { value: t.id, text: `${t.name} — ${t.pattern}` })));
-    const pick = sources.find((t) => /KLEEE/.test(t.name) && /Online/i.test(t.name));
-    if (pick) src.value = String(pick.id);
+    const exams = [];
+    for (const t of sources) {
+      let e = exams.find((x) => x.exam === t.exam);
+      if (!e) exams.push(e = { exam: t.exam, rows: [] });
+      e.rows.push(t);
+    }
+    if (!exams.length) return el('div.card.mt', [el('div.card-title', { text: 'New offline exam' }), el('p.muted', { text: 'No online exam with subjects is set up yet.' })]);
+    const hrs = (m) => (m % 60 ? `${Math.floor(m / 60)} Hrs ${m % 60} Min` : `${m / 60} Hrs`);
+    let chosen = exams[0];
     const phases = el('input', { type: 'number', min: 1, max: 20, value: 8 });
     const sets = el('input', { type: 'number', min: 1, max: 8, value: 4 });
     const year = el('input', { type: 'text', value: '2027', maxlength: 9 });
-    const title = el('input', { type: 'text', placeholder: 'e.g. KLEEE 2027 — Offline (8 phases)', maxlength: 120 });
+    const title = el('input', { type: 'text', maxlength: 120 });
+    const summary = el('div.off-summary');
+    const tiles = exams.map((e) => {
+      const branch = e.rows.length > 1
+        ? el('select.off-branch', { title: 'Branch' }, e.rows.map((t) => el('option', { value: t.id, text: t.branch })))
+        : null;
+      const cur = () => (branch ? e.rows.find((t) => String(t.id) === branch.value) : e.rows[0]);
+      const pills = el('div.off-pills');
+      const meta = el('div.off-tile-meta');
+      const depts = el('div.off-depts');
+      const paint = () => {
+        const t = cur();
+        depts.textContent = t.branch_name ? `${t.departments} · ${t.branch_name}` : t.departments;
+        clear(pills).append(...String(t.pattern || '').split(', ').map((p) => el('span.off-pill', { text: p })));
+        meta.textContent = `${t.total} MCQs · ${hrs(t.duration_min)}`;
+      };
+      const offline = /OFFLINE/i.test(e.rows[0].mode);
+      const tile = el('div.off-tile', { tabindex: 0, role: 'radio' }, [
+        el('div.off-tile-top', [el('span.off-code', { text: e.exam }), el(`span.off-mode${offline ? '.both' : ''}`, { text: offline ? 'Online / Offline' : 'Online' })]),
+        depts,
+        branch ? el('div.off-branch-row', [el('span.small.muted', { text: 'Branch' }), branch]) : null,
+        pills, meta,
+      ]);
+      e.tile = tile; e.cur = cur;
+      paint();
+      const choose = () => { chosen = e; refresh(); };
+      tile.addEventListener('click', choose);
+      tile.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); choose(); } });
+      if (branch) {
+        branch.addEventListener('click', (ev) => ev.stopPropagation());
+        branch.addEventListener('change', () => { paint(); chosen = e; refresh(); });
+      }
+      return tile;
+    });
+    const refresh = () => {
+      for (const e of exams) { e.tile.classList.toggle('on', e === chosen); e.tile.setAttribute('aria-checked', String(e === chosen)); }
+      const t = chosen.cur();
+      const label = t.branch ? `${t.exam} (${t.branch})` : t.exam;
+      title.placeholder = `${label} ${year.value || '2027'} — Offline`;
+      const p = Number(phases.value) || 0, s = Number(sets.value) || 0;
+      summary.textContent = `${label}: ${p} phase(s) × ${s} set(s) = ${p * s} question papers, each with its own answer key. `
+        + `${(p * s * t.total).toLocaleString('en-IN')} different questions in all — none repeated in any set or phase.`;
+    };
+    for (const x of [phases, sets, year]) x.addEventListener('input', refresh);
+    refresh();
     const btn = el('button.btn', { type: 'button', text: 'Create offline exam' });
     btn.addEventListener('click', handle(() => withBusy(btn, async () => {
-      const r = await api(`${API}/series`, { method: 'POST', body: { source_test_id: Number(src.value), phases: Number(phases.value), sets_per_phase: Number(sets.value), year: year.value, title: title.value } });
+      const r = await api(`${API}/series`, { method: 'POST', body: { source_test_id: chosen.cur().id, phases: Number(phases.value), sets_per_phase: Number(sets.value), year: year.value, title: title.value } });
       toast('Offline exam created', 'success');
       location.hash = `#/s/${r.id}`;
     })));
     return el('div.card.mt', [
       el('div.card-title', { text: 'New offline exam' }),
-      el('p.small.muted', { text: 'The subjects, number of questions, syllabus, duration, marks and difficulty mix are copied from the online exam you choose (for KLEEE: KLEEE 2027 — Online). Questions come from that exam\'s approved question bank. MCQs only.' }),
-      el('div.grid2', [
-        field('Use pattern and syllabus of', src),
-        field('Title (optional)', title),
-        field('Phases', phases, 'KLEEE: 8 phases'),
-        field('Sets per phase', sets, 'Sets A, B, C, D … — no question is shared between sets or phases'),
+      el('p.small.muted', { text: 'Choose the exam. Its subjects, number of questions, syllabus, duration and marks are taken from the online (Edmission) exam, and questions come from its approved question bank. MCQs only.' }),
+      el('div.off-tiles', { role: 'radiogroup', 'aria-label': 'Exam' }, tiles),
+      el('div.off-form', [
+        field('Phases', phases),
+        field('Sets per phase', sets, 'Sets A, B, C, D …'),
         field('Year', year),
+        field('Title (optional)', title),
       ]),
+      summary,
       el('div.row.mt', [btn]),
     ]);
   }

@@ -131,12 +131,32 @@ function listSeries() {
 
 // Online exams an offline exam can be based on: their subjects, syllabus, duration, marks and difficulty mix are
 // copied (e.g. "KLEEE 2027 — Online (Edmission)").
+// The exams of the KL Admissions table (KLEEE, KLGBS, KLNEET, KLBSAT, KLECET by branch), each with the one online
+// exam whose pattern and syllabus offline papers use: its "Online (Edmission)" exam, else its newest visible online
+// exam. Phase/trial/sample exams and older sessions are not offered.
+const EXAM_ORDER = ['KLEEE', 'KLGBS', 'KLNEET', 'KLBSAT', 'KLECET'];
 function sourceTests() {
-  return all(`SELECT t.id, t.name, t.exam_code, t.duration_min, t.status, tp.code template_code,
-      (SELECT group_concat(s.name || ' ' || s.question_count, ', ') FROM test_sections s WHERE s.test_id = t.id) pattern
-    FROM tests t LEFT JOIN exam_templates tp ON tp.id = t.template_id
-    WHERE EXISTS (SELECT 1 FROM test_sections s WHERE s.test_id = t.id)
-    ORDER BY (t.name LIKE '%Online%') DESC, t.hidden, t.id DESC`);
+  const rows = all(`SELECT t.id, t.name, t.exam_code, t.duration_min, t.hidden, tp.id template_id, tp.code template_code, tp.name template_name,
+      tp.departments, tp.mode,
+      (SELECT group_concat(s.name || ' ' || s.question_count, ', ') FROM test_sections s WHERE s.test_id = t.id) pattern,
+      (SELECT SUM(s.question_count) FROM test_sections s WHERE s.test_id = t.id) total
+    FROM tests t JOIN exam_templates tp ON tp.id = t.template_id
+    WHERE EXISTS (SELECT 1 FROM test_sections s WHERE s.test_id = t.id)`);
+  const rank = (t) => (/Online \(Edmission\)/i.test(t.name) ? 0 : /Online/i.test(t.name) ? 1 : 2) * 10 + (t.hidden ? 5 : 0);
+  const best = new Map();
+  for (const t of rows) {
+    if (/sample|trial|test\b|dummy|spot/i.test(t.name)) continue;
+    const cur = best.get(t.template_id);
+    if (!cur || rank(t) < rank(cur) || (rank(t) === rank(cur) && t.id > cur.id)) best.set(t.template_id, t);
+  }
+  return [...best.values()].map((t) => {
+    const family = String(t.template_code).split('-')[0];
+    const branch = t.template_code.includes('-') ? t.template_code.slice(family.length + 1) : '';
+    return { id: t.id, name: t.name, exam: family, branch, template_code: t.template_code, exam_name: t.template_name.replace(/\s+—.*$/, ''),
+      departments: branch ? String(t.departments).replace(/\s*\(.*\)$/, '') : t.departments, branch_name: branch ? (/\(([^)]+)\)/.exec(t.departments) || [])[1] || branch : '',
+      mode: t.mode || 'ONLINE', duration_min: t.duration_min, pattern: t.pattern, total: t.total };
+  }).filter((t) => EXAM_ORDER.includes(t.exam))
+    .sort((a, b) => EXAM_ORDER.indexOf(a.exam) - EXAM_ORDER.indexOf(b.exam) || a.branch.localeCompare(b.branch));
 }
 
 function createSeries(body, admin) {
@@ -154,7 +174,8 @@ function createSeries(body, admin) {
   const sets = int(body.sets_per_phase, 'Sets per phase', 1, SET_CODES.length, 4);
   const code = tpl.code || t.exam_code;
   const year = String(body.year || '2027').trim().slice(0, 9);
-  const title = String(body.title || `${code} ${year} — Offline`).trim().slice(0, 120);
+  const label = code.includes('-') ? `${code.split('-')[0]} (${code.split('-').slice(1).join('-')})` : code;
+  const title = String(body.title || `${label} ${year} — Offline`).trim().slice(0, 120);
   const id = run(`INSERT INTO offline_series (template_id, source_test_id, exam_code, display_code, exam_name, departments, title, year, phases, sets_per_phase,
       duration_min, marks_correct, marks_wrong, mix_easy, mix_medium, mix_hard, sections, instructions, created_by)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
