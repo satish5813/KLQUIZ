@@ -899,15 +899,45 @@ router.delete('/tests/:id/paper/:qid', (req, res) => {
 });
 
 // ---------------- students & results ----------------
-router.get('/tests/:id/students', (req, res) => {
-  const t = loadTest(req.params.id);
-  finalizeExpired(t.id);
-  res.json(all(`SELECT s.id, s.full_name, s.address, s.email, s.mobile, s.parent_mobile, s.created_at, s.reg_ip, s.listed,
+// Students of one exam. ?spot=0|1 keeps only the original list / the spot hall tickets. With ?page=N the answer is one
+// page ({ rows, total, page, per, counts }) so an exam of 20,000+ candidates opens quickly; ?q= searches application
+// no., hall ticket no., name, mobile and email (an exact application number comes first). Without ?page: every row.
+const STUDENT_COLS = `s.id, s.full_name, s.address, s.email, s.mobile, s.parent_mobile, s.created_at, s.reg_ip, s.listed,
       s.crm_id, s.application_no, s.hall_ticket_no, s.spot, s.taxonomy, s.payment_at, s.revoked, s.face_status, s.face_tries, s.photo_file IS NOT NULL AS has_photo, s.face_file IS NOT NULL AS has_face_photo,
       s.exam_date, s.exam_slot, s.centre, s.state, s.district,
       a.id AS attempt_id, a.status AS attempt_status, a.started_at, a.submitted_at, a.score, a.violations, a.camera,
-      (SELECT COUNT(*) FROM admin_actions x WHERE x.student_id = s.id AND x.action = 'retake') AS retakes
-    FROM students s LEFT JOIN attempts a ON a.student_id = s.id WHERE s.test_id = ? ORDER BY s.id DESC`, t.id));
+      (SELECT COUNT(*) FROM admin_actions x WHERE x.student_id = s.id AND x.action = 'retake') AS retakes`;
+router.get('/tests/:id/students', (req, res) => {
+  const t = loadTest(req.params.id);
+  finalizeExpired(t.id);
+  const base = ['s.test_id = ?'], args = [t.id];
+  if (req.query.spot === '0' || req.query.spot === '1') { base.push('s.spot = ?'); args.push(Number(req.query.spot)); }
+  if (req.query.page === undefined) {
+    return res.json(all(`SELECT ${STUDENT_COLS} FROM students s LEFT JOIN attempts a ON a.student_id = s.id WHERE ${base.join(' AND ')} ORDER BY s.id DESC`, ...args));
+  }
+  const per = Math.min(200, Math.max(10, Number(req.query.per) || 50));
+  const q = String(req.query.q || '').trim().slice(0, 60);
+  const conds = [...base], qargs = [...args];
+  let order = 's.id DESC';
+  const firstArgs = [];
+  if (q) {
+    const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+    const noSpace = q.replace(/\s+/g, '').toUpperCase();
+    conds.push(`(s.application_no LIKE ? ESCAPE '\\' OR s.hall_ticket_no LIKE ? ESCAPE '\\' OR s.full_name LIKE ? ESCAPE '\\' OR s.mobile LIKE ? ESCAPE '\\' OR s.email LIKE ? ESCAPE '\\')`);
+    qargs.push(`%${noSpace.replace(/[\\%_]/g, (c) => `\\${c}`)}%`, `%${noSpace.replace(/[\\%_]/g, (c) => `\\${c}`)}%`, like, like, like);
+    order = '(s.application_no = ? OR s.hall_ticket_no = ?) DESC, s.id DESC';
+    firstArgs.push(noSpace, noSpace);
+  }
+  const where = conds.join(' AND ');
+  const total = get(`SELECT COUNT(*) n FROM students s WHERE ${where}`, ...qargs).n;
+  const pages = Math.max(1, Math.ceil(total / per));
+  const page = Math.min(pages, Math.max(1, Math.floor(Number(req.query.page)) || 1));
+  const rows = all(`SELECT ${STUDENT_COLS} FROM students s LEFT JOIN attempts a ON a.student_id = s.id WHERE ${where}
+    ORDER BY ${order} LIMIT ? OFFSET ?`, ...qargs, ...firstArgs, per, (page - 1) * per);
+  const c = get(`SELECT COUNT(*) total, COALESCE(SUM(s.listed), 0) listed, COALESCE(SUM(s.listed = 1 AND s.reg_ip IS NULL), 0) waiting
+    FROM students s WHERE ${base.join(' AND ')}`, ...args);
+  const spot = get('SELECT COUNT(*) n FROM students WHERE test_id = ? AND spot = 1', t.id).n;
+  res.json({ rows, total, page, pages, per, q, counts: { ...c, spot } });
 });
 
 // Schedule of one exam (dates / slots / centres from the uploaded list) and what happened each day.

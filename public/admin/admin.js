@@ -1085,12 +1085,11 @@
   }
 
   // Upload student list (exams that do not get their students from the CRM).
-  function uploadListCard(t, rows) {
+  function uploadListCard(t, counts) {
     const byNumber = ['application', 'hallticket'].includes(t.registration_mode);
     const cols = t.registration_mode === 'hallticket' ? 'Application No, Student Name, Hall Ticket No, Email, Mobile'
       : t.registration_mode === 'application' ? 'Application No, Student Name' : 'Student Name, Email, Mobile';
-    const waiting = rows.filter((s) => s.listed && !s.reg_ip).length;
-    const onList = rows.filter((s) => s.listed).length;
+    const waiting = counts.waiting, onList = counts.listed;
     const ta = el('textarea', { rows: 7, spellcheck: 'false', placeholder: `Copy the rows from Excel WITH the header row and paste here.
 Columns needed: ${cols}` });
     const out = el('div.small.mt');
@@ -1148,21 +1147,33 @@ Columns needed: ${cols}` });
   ];
 
   async function tabStudents(t, body) {
-    // Spot hall tickets have their own tab, so this list is the original (uploaded / registered) candidates only.
-    const all = await api(`/api/admin/tests/${t.id}/students`);
-    const rows = hasSpot(t) ? all.filter((s) => !s.spot) : all;
-    const filter = el('input', { type: 'search', placeholder: 'Search by application no., hall ticket no., name, email or mobile…' });
+    // One page at a time from the server, so an exam of 20,000+ candidates opens quickly; the search box looks up an
+    // application number (or hall ticket no., name, mobile, email) among all of them. Spot hall tickets have their own tab.
+    const PER = 50;
+    const spotQ = hasSpot(t) ? '&spot=0' : '';
+    // A search looks through everyone, spot hall tickets included (marked SPOT), so any application number is found.
+    const url = (p, q) => `/api/admin/tests/${t.id}/students?page=${p}&per=${PER}${q ? `&q=${encodeURIComponent(q)}` : spotQ}`;
+    const firstPage = await api(url(1, ''));
+    const counts = firstPage.counts;
+    const filter = el('input', { type: 'search', placeholder: 'Type the application number (or hall ticket no., name, mobile, email)…', autocomplete: 'off', spellcheck: 'false' });
     const tbody = el('tbody');
-    const render = () => {
-      const q = filter.value.trim().toLowerCase();
-      clear(tbody).append(...rows.filter((s) => !q || `${s.full_name} ${s.email} ${s.mobile} ${s.application_no || ''} ${s.hall_ticket_no || ''}`.toLowerCase().includes(q)).map((s) => el('tr', [
+    let cur = firstPage, seq = 0;
+    // The same page buttons above and below the table.
+    const bars = [0, 1].map(() => {
+      const b = (text, go) => el('button.btn.secondary.sm', { type: 'button', text, onclick: () => load(go()) });
+      const x = { info: el('span.small.muted'), first: b('« First', () => 1), prev: b('‹ Previous', () => cur.page - 1), next: b('Next ›', () => cur.page + 1), last: b('Last »', () => cur.pages) };
+      x.el = el('div.row.mt.mb', [x.first, x.prev, x.info, x.next, x.last]);
+      return x;
+    });
+    const setInfo = (text) => bars.forEach((x) => { x.info.textContent = text; });
+    const row = (s) => el('tr', [
         el('td', { text: s.id }),
         el('td', [el('b', { text: s.full_name }), el('div.small.muted', { text: s.address })]),
         el('td', s.crm_id ? [el('div', { text: `${s.application_no} · ${s.taxonomy || ''}` }), el('div.small', { text: `${s.email} · 📱 ${s.mobile}` }), el('div.small.row', [
           s.revoked ? el('span.badge.red', { text: 'REVOKED' }) : null, s.spot ? el('span.badge.blue', { text: 'SPOT' }) : null, faceBadge(s.face_status),
           s.has_photo ? el('a', { href: `/api/admin/students/${s.id}/photo`, target: '_blank', rel: 'noopener', text: 'application photo' }) : null,
           s.has_face_photo ? el('a', { href: `/api/admin/students/${s.id}/photo?live=1`, target: '_blank', rel: 'noopener', text: 'live photo' }) : null,
-        ])] : s.hall_ticket_no ? [el('div', { text: `App No ${s.application_no} · Hall Ticket ${s.hall_ticket_no}` }), el('div.small', { text: s.email.startsWith('list:') ? 'email and mobile given at registration' : `${s.email} · 📱 ${s.mobile}` })]
+        ])] : s.hall_ticket_no ? [el('div', [s.spot ? el('span.badge.blue', { text: 'SPOT' }) : null, el('span', { text: `${s.spot ? ' ' : ''}App No ${s.application_no} · Hall Ticket ${s.hall_ticket_no}` })]), el('div.small', { text: s.email.startsWith('list:') ? 'email and mobile given at registration' : `${s.email} · 📱 ${s.mobile}` })]
           : appNo(s.email) ? el('div', { text: `Application No ${appNo(s.email)}` }) : isNameOnly(s.email) ? el('span.muted', { text: 'name only (trial)' }) : [el('div', { text: s.email }), el('div.small', { text: `📱 ${s.mobile} · Parent ${s.parent_mobile}` })]),
         el('td', [...statusCell(s), s.exam_date ? el('div.small.muted', { text: `📅 ${s.exam_date}${s.exam_slot ? ` · ${s.exam_slot}` : ''}${s.centre ? ` · ${s.centre}` : ''}` }) : null]),
         el('td', { text: s.score ?? '—' }),
@@ -1172,23 +1183,43 @@ Columns needed: ${cols}` });
           ...attemptButtons(s),
           el('button.btn.danger.sm', { type: 'button', text: 'Delete', onclick: handle(async () => {
             if (!(await confirmBox('Delete student', `Delete ${s.full_name} and any attempt?`, 'Delete', 'danger'))) return;
-            await api(`/api/admin/students/${s.id}`, { method: 'DELETE' }); route();
+            await api(`/api/admin/students/${s.id}`, { method: 'DELETE' }); load(cur.page);
           }) }),
         ])),
-      ])));
+      ]);
+    const show = (r) => {
+      cur = r;
+      clear(tbody).append(...r.rows.map(row));
+      if (!r.rows.length) tbody.append(el('tr', el('td', { colspan: 8, class: 'muted', text: r.q ? `No student found for "${r.q}"` : 'No students yet' })));
+      const from = (r.page - 1) * r.per + 1;
+      setInfo(r.total ? `${r.q ? `${r.total} found · ` : ''}showing ${from}–${from + r.rows.length - 1} of ${r.total} · page ${r.page} of ${r.pages}` : '');
+      bars.forEach((x) => { x.first.disabled = x.prev.disabled = r.page <= 1; x.next.disabled = x.last.disabled = r.page >= r.pages; });
     };
-    filter.addEventListener('input', render);
-    render();
-    if (['application', 'hallticket', 'contact', 'full'].includes(t.registration_mode)) body.append(uploadListCard(t, rows));
+    const load = async (p) => {
+      const my = ++seq;
+      setInfo('Loading…');
+      try {
+        const r = await api(url(p, filter.value.trim()));
+        if (my === seq) show(r);
+      } catch (ex) { if (my === seq) setInfo(ex.message); }
+    };
+    let typing;
+    filter.addEventListener('input', () => { clearTimeout(typing); typing = setTimeout(() => load(1), 350); });
+    filter.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); clearTimeout(typing); load(1); } });
+    const searchBtn = el('button.btn', { type: 'button', text: '🔍 Search', onclick: () => { clearTimeout(typing); load(1); } });
+    show(firstPage);
+    if (['application', 'hallticket', 'contact', 'full'].includes(t.registration_mode)) body.append(uploadListCard(t, counts));
     if (t.registration_mode === 'application') body.append(spotAllowCard(t));
-    if (hasSpot(t)) body.append(el('div.alert', [el('span', { text: `Spot hall tickets (${all.length - rows.length}) are listed on the ` }), el('a', { href: `#/test/${t.id}/spot`, text: 'Spot exam' }), el('span', { text: ' tab.' })]));
+    if (hasSpot(t)) body.append(el('div.alert', [el('span', { text: `Spot hall tickets (${counts.spot}) are listed on the ` }), el('a', { href: `#/test/${t.id}/spot`, text: 'Spot exam' }), el('span', { text: ' tab.' })]));
     body.append(el('div.card', [
-      el('div.card-title', [el('h3', { text: `${hasSpot(t) ? 'Students (original list)' : 'Registered students'} (${rows.length})` }), el('div.row', [
-        el('button.btn.secondary.sm', { type: 'button', text: '⟳ Refresh', onclick: route }),
+      el('div.card-title', [el('h3', { text: `${hasSpot(t) ? 'Students (original list)' : 'Registered students'} (${counts.total})` }), el('div.row', [
+        el('button.btn.secondary.sm', { type: 'button', text: '⟳ Refresh', onclick: () => load(cur.page) }),
         el('a.btn.secondary.sm', { href: `/api/admin/tests/${t.id}/students.csv?format=xlsx`, text: '⬇ Excel' }),
       ])]),
-      el('div.mb', filter),
+      el('div.row', [el('div.grow', filter), searchBtn]),
+      bars[0].el,
       el('div.table-wrap', el('table.table', [el('thead', el('tr', ['#', 'Name & address', 'Contact', 'Status', 'Score', 'Violations', 'Registered', ''].map((h) => el('th', { text: h })))), tbody])),
+      bars[1].el,
     ]));
   }
 
@@ -1318,7 +1349,7 @@ Columns needed: ${cols}` });
   // ----- spot exam: the spot hall tickets, kept apart from the original list -----
   async function tabSpot(t, body) {
     // Used tickets first (newest registration on top), then the free ones in number order.
-    const rows = (await api(`/api/admin/tests/${t.id}/students`)).filter((s) => s.spot)
+    const rows = (await api(`/api/admin/tests/${t.id}/students?spot=1`))
       .sort((a, b) => (!!b.reg_ip - !!a.reg_ip) || (a.reg_ip ? b.id - a.id : String(a.application_no).localeCompare(String(b.application_no), 'en', { numeric: true })));
     const used = rows.filter((s) => s.reg_ip);
     const fileIn = el('input', { type: 'file', accept: '.xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv' });

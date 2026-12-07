@@ -5,7 +5,7 @@ const { all, get } = require('./db');
 // Header patterns of the optional schedule/profile columns, checked before the name column ("EXAM CENTER COLLEGE
 // NAME", "MANAGER NAME" and "INTER COLLEGE NAME" must not be taken for the student's name).
 const PROFILE_COLS = {
-  exam_date: /date/i,
+  exam_date: /\bdate/i, // a word starting with "date", so "Candidate name" is not taken for it
   exam_slot: /^\s*(time|timing|slot|session|batch)\b/i,
   centre: /cent(er|re)|venue/i,
   state: /^\s*state\b/i,
