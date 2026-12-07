@@ -185,7 +185,7 @@ app.get('/dl/:ver/:name', (req, res, next) => {
 });
 
 const stampedPages = new Map();
-for (const page of ['index.html', 'exam.html', 'result.html', 'crm.html', 'admin/index.html', 'admin/login.html']) {
+for (const page of ['index.html', 'exam.html', 'result.html', 'crm.html', 'admin/index.html', 'admin/login.html', 'admin/offline.html']) {
   const html = fs.readFileSync(path.join(PUBLIC, page), 'utf8').replace(/(src|href)="(\/[^"?#]+\.(?:js|css))"/g, (m, attr, url) => {
     const file = assetFile(url);
     if (!fs.existsSync(file)) return m;

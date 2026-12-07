@@ -109,7 +109,7 @@ function zip(files) {
   const locals = [], centrals = [];
   let offset = 0;
   for (const [name, text] of files) {
-    const data = Buffer.from(text, 'utf8');
+    const data = Buffer.isBuffer(text) ? text : Buffer.from(text, 'utf8');
     const comp = zlib.deflateRawSync(data, { level: 6 });
     const crc = zlib.crc32(data);
     const nm = Buffer.from(name, 'utf8');
@@ -171,4 +171,4 @@ function send(res, filename, sheets) {
   res.send(build(sheets));
 }
 
-module.exports = { build, send };
+module.exports = { build, send, zip };

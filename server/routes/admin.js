@@ -99,6 +99,80 @@ router.post('/password', async (req, res) => {
   res.json({ ok: true });
 });
 
+// ---------------- offline (printed) question papers ----------------
+// Full admins only: invigilator accounts are refused by the PROCTOR_ROUTES gate above.
+const offline = require('../offline');
+const OFF = '/offline/series/:id';
+const offDetail = (req, s, extra = '') => `${s.title}${extra ? ` · ${extra}` : ''}`;
+router.get('/offline/sources', (req, res) => res.json(offline.sourceTests()));
+router.get('/offline/series', (req, res) => res.json(offline.listSeries()));
+router.post('/offline/series', (req, res) => {
+  const id = offline.createSeries(req.body || {}, req.admin.username);
+  logTestAction(req, 'offline_create', null, offDetail(req, offline.loadSeries(id)));
+  res.json({ id });
+});
+router.get(OFF, (req, res) => res.json(offline.summary(offline.loadSeries(req.params.id))));
+router.put(OFF, (req, res) => { offline.updateSeries(req.params.id, req.body || {}); res.json({ ok: true }); });
+router.delete(OFF, (req, res) => {
+  const s = offline.deleteSeries(req.params.id);
+  logTestAction(req, 'offline_delete', null, offDetail(req, s));
+  res.json({ ok: true });
+});
+router.post(`${OFF}/phases/:ph/build`, (req, res) => {
+  const r = offline.buildPhase(req.params.id, req.params.ph, req.admin.username);
+  logTestAction(req, 'offline_build', null, offDetail(req, offline.loadSeries(req.params.id), `Phase ${r.phase} (${r.sets} sets)`));
+  res.json(r);
+});
+router.post(`${OFF}/phases/:ph/final`, (req, res) => {
+  const s = offline.setFinal(req.params.id, req.params.ph, !!req.body.final, req.admin.username);
+  logTestAction(req, req.body.final ? 'offline_final' : 'offline_unlock', null, offDetail(req, s, `Phase ${req.params.ph}`));
+  res.json({ ok: true });
+});
+router.get(`${OFF}/phases/:ph`, (req, res) => res.json(offline.phaseDoc(req.params.id, req.params.ph)));
+router.get(`${OFF}/phases/:ph/images`, (req, res) => res.json(offline.missingImages(req.params.id, req.params.ph)));
+router.post(`${OFF}/phases/:ph/images`, (req, res) => {
+  const items = Array.isArray(req.body.items) ? req.body.items.slice(0, 200) : fail(400, 'items must be an array');
+  res.json({ saved: offline.saveImages(req.params.id, req.params.ph, items) });
+});
+router.get(`${OFF}/phases/:ph/download`, (req, res) => {
+  const kind = ['paper', 'key', 'all'].includes(req.query.kind) ? req.query.kind : fail(400, 'Choose what to download');
+  const f = offline.phaseFiles(req.params.id, req.params.ph, kind, String(req.query.set || ''));
+  logTestAction(req, 'offline_download', null, offDetail(req, offline.loadSeries(req.params.id), `Phase ${req.params.ph} ${kind}${req.query.set ? ` set ${req.query.set}` : ''}`));
+  res.set('Cache-Control', 'no-store');
+  res.attachment(f.name).type(f.type).send(f.data);
+});
+router.get(`${OFF}/verify`, (req, res) => res.json(offline.verify(req.params.id)));
+// AI-written MCQs for a subject of this offline exam, from the syllabus of the online exam it is based on. Every
+// question passes the format checks and an independent answer check; it then waits in the Question Bank for review.
+const offGenLimiter = rateLimit({ windowMs: 60000, limit: 6, message: { error: 'Too many generation requests, wait a minute.' } });
+router.post(`${OFF}/generate`, offGenLimiter, async (req, res) => {
+  const s = offline.loadSeries(req.params.id);
+  const sec = s.sections.find((x) => x.name === req.body.section) || fail(400, 'Choose a subject');
+  const count = v.int(req.body.count, 'Number of questions', { min: 1, max: 50 });
+  const difficulty = ['easy', 'medium', 'hard'].includes(req.body.difficulty) ? req.body.difficulty : 'medium';
+  const examName = `${s.exam_name} — ${s.departments}`;
+  const existing = all('SELECT text FROM questions WHERE exam_code = ? AND subject = ? ORDER BY id DESC LIMIT 300', s.exam_code, sec.name).map((r) => r.text);
+  const startedAt = new Date().toISOString();
+  const { questions: qs, rejected } = await gemini.generateQuestions({
+    examName, subject: sec.name, syllabus: sec.syllabus, count, difficulty, existing, examCode: s.exam_code,
+  });
+  const { passed, failed } = await gemini.verifyAnswers(qs, { examName, examCode: s.exam_code, subject: sec.name });
+  const keep = passed.map((i) => qs[i]);
+  const ids = tx(() => keep.map((q) => insertQuestion({
+    ...q, subject: sec.name, exam_code: s.exam_code, difficulty,
+    options: JSON.stringify(q.options), diagram: q.diagram ? JSON.stringify(q.diagram) : null, status: 'pending',
+  }, 'gemini')));
+  const last = get("SELECT id FROM ai_gen_usage WHERE kind = 'question_generation' AND exam_code = ? AND subject = ? ORDER BY id DESC LIMIT 1", s.exam_code, sec.name);
+  if (last && ids.length) run('UPDATE ai_gen_usage SET questions = questions + ? WHERE id = ?', ids.length, last.id);
+  // What this request cost (writing + answer check), from the AI usage meter.
+  const usd = get(`SELECT COALESCE(SUM(cost_usd), 0) c FROM ai_gen_usage WHERE at >= ? AND exam_code = ? AND subject = ?
+    AND kind IN ('question_generation', 'answer_check')`, startedAt, s.exam_code, sec.name).c;
+  const inr = fx.inrOn(usd, fx.istDay());
+  logTestAction(req, 'offline_generate', null, offDetail(req, s, `${sec.name}: ${ids.length} of ${count} ${difficulty} added for review, ₹${inr}`));
+  res.json({ requested: count, added: ids.length, format_rejected: rejected.length, check_failed: failed.length, reasons: failed.slice(0, 10).map((f) => f.reason),
+    cost_inr: inr, cost_per_question_inr: ids.length ? Math.round((inr / ids.length) * 100) / 100 : null });
+});
+
 // ---------------- dashboard ----------------
 router.get('/stats', (req, res) => {
   finalizeExpired();
@@ -691,7 +765,7 @@ router.put('/questions/:id', (req, res) => {
 });
 
 function deleteQuestions(ids) {
-  const used = ids.filter((id) => get('SELECT 1 FROM test_questions WHERE question_id = ? UNION ALL SELECT 1 FROM attempt_questions WHERE question_id = ?', id, id));
+  const used = ids.filter((id) => get('SELECT 1 FROM test_questions WHERE question_id = ? UNION ALL SELECT 1 FROM attempt_questions WHERE question_id = ? UNION ALL SELECT 1 FROM offline_paper_questions WHERE question_id = ?', id, id, id));
   tx(() => ids.filter((id) => !used.includes(id)).forEach((id) => run('DELETE FROM questions WHERE id = ?', id)));
   return used.length;
 }

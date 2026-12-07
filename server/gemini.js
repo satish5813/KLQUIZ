@@ -153,10 +153,11 @@ async function generateQuestions({ examName, subject, syllabus, count, difficult
     const avoid = [...existing.slice(-25), ...out.slice(-15).map((q) => q.text)]
       .map((t) => `- ${t.slice(0, 140)}`).join('\n');
 
+    // The fixed part (role, syllabus, rules) comes first and the per-request part (how many, difficulty, what to
+    // avoid) last: Gemini caches a repeated prompt prefix, so later batches of the same subject pay less for input.
     const prompt = `You are a senior question-paper setter for "${examName}", an entrance examination conducted by KL University (India).
-Write ${n} ORIGINAL multiple-choice questions for the section "${subject}".
-Difficulty: ${difficulty}.
-${focus ? `Focus especially on: ${focus}\n` : ''}Syllabus to cover (spread questions across these topics):
+You write ORIGINAL multiple-choice questions (MCQs only, never descriptive) for the section "${subject}".
+Syllabus to cover (spread questions across these topics):
 """
 ${syllabus || subject}
 """
@@ -185,7 +186,10 @@ Structures and diagrams (use only where the question genuinely needs a picture):
 - Organic structure questions (identify the major product, IUPAC name of a drawn structure, isomers): set options_format "smiles" and make each option a valid SMILES string (e.g. "CC(=O)O"); or draw the given reactant with diagram_kind "smiles" and diagram_code = its SMILES. Keep these to at most 1 in 5 chemistry questions.
 - Physics/mathematics figures (circuits, ray diagrams, free-body diagrams, inclined planes, geometry figures, graphs): set diagram_kind "svg" and diagram_code to a compact SVG: viewBox about "0 0 360 220", black strokes (stroke-width 1.5-2), fill "none" or "white", labels as <text> with font-size 13, using only svg, g, line, polyline, polygon, path, rect, circle, ellipse, text, defs, marker elements. No style, script, image or href. The question text must still state every value needed. At most 1 in 5 questions should have a diagram.
 - Otherwise diagram_kind "none", diagram_code "", options_format "text".
-${avoid ? `Do not repeat or paraphrase these existing questions:\n${avoid}\n` : ''}`;
+- Keep the explanation short (the key step only); do not restate the question or the options in it.
+
+TASK: write ${n} questions now. Difficulty: ${difficulty}.
+${focus ? `Focus especially on: ${focus}\n` : ''}${avoid ? `Do not repeat or paraphrase these existing questions:\n${avoid}\n` : ''}`;
 
     let raw;
     try {
@@ -240,6 +244,47 @@ ${list}`;
   return out;
 }
 
+// Independent check of generated MCQs: each question is solved again from scratch (without seeing the key) at
+// temperature 0. A question is kept only if the solver picks the same option as the key and finds exactly one
+// correct option. Returns the ids (array positions) that passed and the reasons for the rest.
+async function verifyAnswers(questions, { examName, examCode = '', subject = '' } = {}) {
+  const passed = [];
+  const failed = [];
+  for (let i = 0; i < questions.length; i += 10) {
+    const chunk = questions.slice(i, i + 10);
+    const list = chunk.map((q, k) => [`ITEM ${i + k}`, q.text, ...q.options.map((o, j) => `(${'ABCD'[j]}) ${o}`)].join('\n')).join('\n\n');
+    const prompt = `You are an expert examiner checking multiple-choice questions for "${examName}" (${subject}), a KL University entrance examination.
+Solve every item yourself, step by step, carefully. Formulas are in LaTeX ($...$, chemistry in \\ce{...}).
+For each item report:
+- answer: the letter of the single correct option (A, B, C or D);
+- correct_count: how many options are actually correct (0 if none is right, 2 or more if several are right);
+- issue: "" if the item is sound, otherwise a short note (ambiguous wording, missing data, wrong units, factual error).
+Items:
+${list}`;
+    let arr = [];
+    try {
+      const raw = await callGemini(prompt, {
+        temperature: 0, meter: { kind: 'answer_check', exam_code: examCode, subject },
+        schema: { type: 'ARRAY', items: { type: 'OBJECT', properties: { item: { type: 'INTEGER' }, answer: { type: 'STRING', enum: ['A', 'B', 'C', 'D'] }, correct_count: { type: 'INTEGER' }, issue: { type: 'STRING' } }, required: ['item', 'answer', 'correct_count', 'issue'] } },
+      });
+      arr = JSON.parse(raw);
+    } catch (e) {
+      if (e.status && e.status !== 502) throw e;
+      chunk.forEach((q, k) => failed.push({ index: i + k, reason: 'could not be checked' }));
+      continue;
+    }
+    chunk.forEach((q, k) => {
+      const r = Array.isArray(arr) ? arr.find((x) => x.item === i + k) : null;
+      if (!r) failed.push({ index: i + k, reason: 'not checked' });
+      else if (r.correct_count !== 1) failed.push({ index: i + k, reason: r.correct_count ? 'more than one correct option' : 'no correct option' });
+      else if ('ABCD'.indexOf(r.answer) !== q.correct_index) failed.push({ index: i + k, reason: 'answer key disagrees with the check' });
+      else if (String(r.issue || '').trim()) failed.push({ index: i + k, reason: String(r.issue).slice(0, 120) });
+      else passed.push(i + k);
+    });
+  }
+  return { passed, failed };
+}
+
 async function suggestSyllabus({ examName, departments, subject, questionCount, examCode = '' }) {
   const prompt = `Draft a concise syllabus for the "${subject}" section of "${examName}", a KL University (India) entrance examination for admission to ${departments || 'undergraduate programmes'}. The section has ${questionCount} multiple-choice questions.
 Base it on the standard Indian curriculum level appropriate for these candidates.
@@ -253,4 +298,4 @@ async function testConnection() {
   return t.trim().slice(0, 50);
 }
 
-module.exports = { generateQuestions, classifyDifficulty, suggestSyllabus, testConnection, getConfig, pricePerM };
+module.exports = { generateQuestions, verifyAnswers, classifyDifficulty, suggestSyllabus, testConnection, getConfig, pricePerM };
