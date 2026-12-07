@@ -349,6 +349,8 @@ if (!db.prepare('PRAGMA table_info(students)').all().some((c) => c.name === 'reg
     if (!have.includes(col)) db.exec(`ALTER TABLE students ADD COLUMN ${col} TEXT`);
   }
   db.exec('CREATE INDEX IF NOT EXISTS idx_students_date ON students(test_id, exam_date)');
+  // List uploads check every row's hall ticket number for repeats: without this each check reads the whole exam.
+  db.exec('CREATE INDEX IF NOT EXISTS idx_students_hallticket ON students(test_id, hall_ticket_no)');
 }
 // date_gate: a listed candidate may register only on or after their scheduled exam date (absentees of an earlier
 // date may still write later while the exam is open).

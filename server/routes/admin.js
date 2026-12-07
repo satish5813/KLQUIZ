@@ -399,7 +399,7 @@ router.put('/tests/:id', (req, res) => {
     const nums = String(b.app_allowlist || '').split(/\r?\n/).map((l) => l.trim().split(/[\s,;]+/)[0].toUpperCase()).filter(Boolean);
     const bad = nums.find((n) => !/^[A-Z0-9/-]{3,30}$/.test(n));
     if (bad) fail(400, `Allowed application numbers: "${bad.slice(0, 40)}" is not a valid application number`);
-    if (nums.length > 50000) fail(400, 'Allowed application numbers: at most 50,000');
+    if (nums.length > 200000) fail(400, 'Allowed application numbers: at most 200,000');
     fields.app_allowlist = [...new Set(nums)].join('\n');
   }
   if (b.reg_close_at !== undefined) fields.reg_close_at = v.isoDate(b.reg_close_at, 'Registration closes');
@@ -529,7 +529,7 @@ router.post('/tests/:id/students/import', (req, res) => {
     fail(400, t.registration_mode === 'crm' ? 'CRM exams get their students from the Edmission API, not from an upload' : 'This registration mode does not use a student list');
   }
   const { idx, rows } = parseStudentList(req.body || {});
-  if (rows.length > 10000) fail(400, 'Upload at most 10,000 students at a time');
+  if (rows.length > 50000) fail(400, 'Upload at most 50,000 students at a time');
   const byNumber = ['hallticket', 'application'].includes(t.registration_mode);
   const need = byNumber ? ['application_no', 'full_name'] : ['full_name', 'email', 'mobile'];
   const label = { application_no: 'Application number', hall_ticket_no: 'Hall ticket number', email: 'Email', mobile: 'Mobile', full_name: 'Name' };
@@ -1004,7 +1004,7 @@ router.post('/tests/:id/spot/import', (req, res) => {
   if (t.registration_mode !== 'hallticket') fail(400, 'Spot hall tickets are for exams that register with application + hall ticket numbers');
   const { idx, rows } = parseStudentList(req.body || {});
   if (idx.application_no === undefined || idx.hall_ticket_no === undefined) fail(400, 'The header row needs an application number column (e.g. "APPL NO") and a hall ticket column (e.g. "HT NO")');
-  if (rows.length > 5000) fail(400, 'Upload at most 5,000 spot hall tickets at a time');
+  if (rows.length > 20000) fail(400, 'Upload at most 20,000 spot hall tickets at a time');
   const cell = (r, k) => String(r.c[idx[k]] ?? '').replace(/\s+/g, '').toUpperCase();
   let added = 0;
   const skipped = [];

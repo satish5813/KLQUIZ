@@ -1100,7 +1100,7 @@ Columns needed: ${cols}` });
       try {
         const f = fileIn.files && fileIn.files[0];
         if (!f && !ta.value.trim()) throw new Error('Choose the Excel or CSV file first (or paste the rows below)');
-        if (f && f.size > 3.5 * 1024 * 1024) throw new Error('The file is larger than 3.5 MB. Keep only the needed columns, or save it as CSV.');
+        if (f && f.size > 12 * 1024 * 1024) throw new Error('The file is larger than 12 MB. Keep only the needed columns, or save it as CSV.');
         const body = f ? { file: await toB64(f), filename: f.name } : { text: ta.value };
         const r = await api(`/api/admin/tests/${t.id}/students/import`, { method: 'POST', body });
         fileIn.value = '';

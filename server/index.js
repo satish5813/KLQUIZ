@@ -125,7 +125,10 @@ app.use('/api', (req, res, next) => { res.setHeader('Cache-Control', 'no-store')
 // Edmission CRM partner API: server-to-server, signed requests (its own JSON parser keeps the raw body for the
 // signature, and it needs no CSRF header). Mounted before the browser API's parser and CSRF guard.
 app.use('/api/v1/partner', require('./routes/partner'));
-app.use(express.json({ limit: '5mb' }));
+// Student / spot list uploads carry the Excel file (base64): up to 50,000 rows, so they get a larger body limit.
+const LIST_UPLOAD = /^\/api\/admin\/tests\/\d+\/(students|spot)\/import$/;
+const jsonBig = express.json({ limit: '20mb' }), jsonSmall = express.json({ limit: '5mb' });
+app.use((req, res, next) => (LIST_UPLOAD.test(req.path) ? jsonBig : jsonSmall)(req, res, next));
 app.use('/api', csrfGuard);
 
 // For uptime monitors / Cloudflare health checks. Reveals nothing beyond "up and the database answers".
