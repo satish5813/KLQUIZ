@@ -1084,7 +1084,8 @@
     ]);
   }
 
-  // Upload student list (exams that do not get their students from the CRM).
+  // Upload student list (exams that do not get their students from the CRM). Limits match server/routes/admin.js.
+  const UPLOAD_MAX_ROWS = 50000, UPLOAD_MAX_MB = 12, SPOT_MAX_ROWS = 20000;
   function uploadListCard(t, counts) {
     const byNumber = ['application', 'hallticket'].includes(t.registration_mode);
     const cols = t.registration_mode === 'hallticket' ? 'Application No, Student Name, Hall Ticket No, Email, Mobile'
@@ -1099,7 +1100,7 @@ Columns needed: ${cols}` });
       try {
         const f = fileIn.files && fileIn.files[0];
         if (!f && !ta.value.trim()) throw new Error('Choose the Excel or CSV file first (or paste the rows below)');
-        if (f && f.size > 12 * 1024 * 1024) throw new Error('The file is larger than 12 MB. Keep only the needed columns, or save it as CSV.');
+        if (f && f.size > UPLOAD_MAX_MB * 1024 * 1024) throw new Error(`The file is larger than ${UPLOAD_MAX_MB} MB. Keep only the needed columns, save it as CSV, or split it into two files.`);
         const body = f ? { file: await toB64(f), filename: f.name } : { text: ta.value };
         const r = await api(`/api/admin/tests/${t.id}/students/import`, { method: 'POST', body });
         fileIn.value = '';
@@ -1126,7 +1127,13 @@ Columns needed: ${cols}` });
       el('p.small.muted', { text: byNumber
         ? `Choose the Excel (.xlsx) or CSV file of the students, with the header row (${cols}). Only these application numbers can register (plus walk-ins added with Spot allow). A candidate registers with the details on the hall ticket; the hall ticket number must match the list. Uploading again adds new students and corrects those who have not registered yet.`
         : `Choose the Excel (.xlsx) or CSV file of the students, with the header row (${cols}). Once a list is uploaded, only these emails can register. Uploading again adds new students and corrects those who have not registered yet.` }),
-      el('div.row', [el('b.small', { text: 'Excel (.xlsx) or CSV file:' }), fileIn]),
+      byNumber ? el('div.alert.mb', [
+        el('div.row', [el('b', { text: '1. Download the template, fill in the students, save it.' }),
+          el('a.btn.secondary.sm', { href: '/admin/templates/KL_student_list_upload_template.xlsx', download: 'KL_student_list_upload_template.xlsx', text: '⬇ Download template (Excel)' })]),
+        el('div.small', { text: 'Needed columns: APPL NO, HT NO, FULL NAME, DATE OF EXAM, TIME. The TIME end decides when login closes (e.g. 10:00 AM – 03:00 PM lets candidates start until 3 PM). The template has an Example sheet and a How to fill sheet; only the first sheet is read.' }),
+      ]) : null,
+      el('div.small.muted.mb', { text: `Limit: up to ${UPLOAD_MAX_ROWS.toLocaleString('en-IN')} students and ${UPLOAD_MAX_MB} MB in one file (.xlsx or CSV; old .xls is not accepted). More students? Split the list into several files and upload them one after another. Upload when no exam is running: a 20,000-row file pauses the site for 2–3 seconds.` }),
+      el('div.row', [el('b.small', { text: byNumber ? '2. Choose the filled Excel (.xlsx) or CSV file:' : 'Excel (.xlsx) or CSV file:' }), fileIn]),
       el('details.mt', [el('summary.small', { text: 'Or paste the rows copied from Excel' }), ta]),
       el('div.row.mt', [btn, waiting ? clearBtn : null]), out,
     ]);
@@ -1359,6 +1366,7 @@ Columns needed: ${cols}` });
       try {
         const f = fileIn.files && fileIn.files[0];
         if (!f) throw new Error('Choose the Excel file of spot hall tickets first');
+        if (f.size > UPLOAD_MAX_MB * 1024 * 1024) throw new Error(`The file is larger than ${UPLOAD_MAX_MB} MB. Keep only APPL NO and HT NO, or split it into two files.`);
         const r = await api(`/api/admin/tests/${t.id}/spot/import`, { method: 'POST', body: { file: await toB64(f), filename: f.name } });
         fileIn.value = '';
         clear(out).append(el(`div.alert.${r.skipped_count ? 'warn' : 'success'}`, [
@@ -1401,7 +1409,12 @@ Columns needed: ${cols}` });
           el('a.btn.secondary.sm', { href: `/api/admin/tests/${t.id}/spot.csv?free=1&format=xlsx`, text: '⬇ Free hall tickets (Excel)' }),
         ])]),
         el('p.small.muted', { text: 'Choose the Excel sheet from the admissions office with the columns APPL NO and HT NO (S.No and other columns are ignored). Each walk-in candidate gets one row: they register with that application number and hall ticket number, their own name, and the exam pass key. Numbers already in this exam are skipped, so uploading the same sheet again does no harm.' }),
-        el('div.row', [el('b.small', { text: 'Excel (.xlsx) or CSV file:' }), fileIn, upBtn]), out,
+        el('div.alert.mb', [
+          el('div.row', [el('b', { text: '1. Download the template, fill in APPL NO and HT NO, save it.' }),
+            el('a.btn.secondary.sm', { href: '/admin/templates/KL_spot_hall_tickets_upload_template.xlsx', download: 'KL_spot_hall_tickets_upload_template.xlsx', text: '⬇ Download template (Excel)' })]),
+          el('div.small', { text: `Limit: up to ${SPOT_MAX_ROWS.toLocaleString('en-IN')} spot hall tickets and ${UPLOAD_MAX_MB} MB in one file (.xlsx or CSV). If the student's name and exam date are known, use Upload student list on the Students tab instead.` }),
+        ]),
+        el('div.row', [el('b.small', { text: '2. Choose the filled Excel (.xlsx) or CSV file:' }), fileIn, upBtn]), out,
       ]),
       spotAllowCard(t),
       el('div.card', [
