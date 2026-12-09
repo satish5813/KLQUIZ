@@ -43,3 +43,9 @@
 .off-form { display: grid; grid-template-columns: 110px 130px 110px 1fr; gap: 12px; align-items: start; }
 .off-summary { margin-top: 10px; font-size: 13px; background: #f7faff; border: 1px solid #dbe4f0; border-left: 4px solid #1a365d; border-radius: 8px; padding: 8px 12px; color: #1a365d; }
 @media (max-width: 700px) { .off-form { grid-template-columns: 1fr 1fr; } }
+.off-lock { max-width: 560px; margin: 40px auto; }
+.off-lock input { font-size: 20px; letter-spacing: 4px; width: 170px; }
+.off-job { border-top: 1px solid #e5e7eb; padding-top: 10px; }
+.off-est { background: #f4f6fb; border: 1px solid #dde3ee; border-radius: 8px; padding: 8px 12px; margin: 8px 0; font-size: 13px; line-height: 1.6; }
+.off-mode { display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
+.off-mode label { font-weight: normal; display: flex; gap: 6px; align-items: center; }

@@ -45,6 +45,7 @@ router.post('/login', loginLimiter, async (req, res) => {
 
 router.post('/logout', (req, res) => {
   res.clearCookie('kl_admin', { path: '/' });
+  res.clearCookie('kl_off', { path: '/' });
   res.json({ ok: true });
 });
 
@@ -102,7 +103,60 @@ router.post('/password', async (req, res) => {
 // ---------------- offline (printed) question papers ----------------
 // Full admins only: invigilator accounts are refused by the PROCTOR_ROUTES gate above.
 const offline = require('../offline');
+const offGen = require('../offline-gen');
 const OFF = '/offline/series/:id';
+
+// Offline papers open only with a one-time code mailed to the Controller of Examinations. The address is fixed here
+// on purpose: it is not a setting, so no admin can point the code at another mailbox. A verified code opens the
+// offline pages for OFF_HOURS for that admin's current login only.
+const OFFLINE_OTP_TO = 'coe@kluniversity.in';
+const OFF_HOURS = 4;
+const offCodes = new Map(); // admin id -> { hash, exp, tries }
+const offHash = (c) => require('crypto').createHash('sha256').update(String(c)).digest('hex');
+const offOtpLimiter = rateLimit({ windowMs: 15 * 60000, limit: 5, message: { error: 'Too many code requests. Try again in 15 minutes.' } });
+const offVerifyLimiter = rateLimit({ windowMs: 15 * 60000, limit: 10, message: { error: 'Too many wrong codes. Try again in 15 minutes.' } });
+const { verify: verifyToken } = require('../security');
+const offlineOpen = (req) => {
+  const p = verifyToken(req.cookies?.kl_off);
+  return !!(p && p.role === 'offline' && p.sub === req.admin.id && p.tv === req.admin.token_version);
+};
+router.get('/offline-access', (req, res) => res.json({ open: offlineOpen(req), sent_to: OFFLINE_OTP_TO }));
+router.post('/offline-access/send', offOtpLimiter, async (req, res) => {
+  if (!mailer.channels().email) fail(503, 'Email is not set up on the server, so the access code cannot be sent.');
+  const code = String(require('crypto').randomInt(100000, 1000000));
+  offCodes.set(req.admin.id, { hash: offHash(code), exp: Date.now() + 10 * 60000, tries: 0 });
+  const when = new Date(Date.now() + 330 * 60e3).toISOString().replace('T', ' ').slice(0, 16);
+  try {
+    await mailer.sendEmail(OFFLINE_OTP_TO, `KL Offline Question Papers: access code ${code}`,
+      `Access code for the Offline Question Papers: ${code}
+
+Requested by admin "${req.admin.full_name || req.admin.username}" on ${when} IST.
+The code is valid for 10 minutes and opens the offline papers for ${OFF_HOURS} hours on that login only.
+
+If you did not expect this, do not share the code.`);
+  } catch (e) {
+    offCodes.delete(req.admin.id);
+    fail(502, `The access code could not be emailed: ${e.message}`);
+  }
+  logTestAction(req, 'offline_otp_sent', null, `Access code mailed to ${OFFLINE_OTP_TO}`);
+  res.json({ sent_to: OFFLINE_OTP_TO });
+});
+router.post('/offline-access/verify', offVerifyLimiter, (req, res) => {
+  const c = offCodes.get(req.admin.id);
+  if (!c || c.exp < Date.now()) { offCodes.delete(req.admin.id); fail(400, 'The code has expired. Send a new code.'); }
+  if (c.hash !== offHash(String((req.body && req.body.code) || '').trim())) {
+    if (++c.tries >= 5) offCodes.delete(req.admin.id);
+    fail(400, 'Wrong code');
+  }
+  offCodes.delete(req.admin.id);
+  res.cookie('kl_off', sign({ sub: req.admin.id, tv: req.admin.token_version, role: 'offline' }, OFF_HOURS * 3600), cookieOpts(OFF_HOURS * 3600 * 1000));
+  logTestAction(req, 'offline_access', null, `Offline papers opened with the code mailed to ${OFFLINE_OTP_TO}`);
+  res.json({ ok: true });
+});
+router.use('/offline', (req, res, next) => {
+  if (!offlineOpen(req)) return res.status(423).json({ error: `Offline question papers need the access code sent to ${OFFLINE_OTP_TO}.`, locked: true });
+  next();
+});
 const offDetail = (req, s, extra = '') => `${s.title}${extra ? ` · ${extra}` : ''}`;
 router.get('/offline/sources', (req, res) => res.json(offline.sourceTests()));
 router.get('/offline/series', (req, res) => res.json(offline.listSeries()));
@@ -118,6 +172,11 @@ router.delete(OFF, (req, res) => {
   logTestAction(req, 'offline_delete', null, offDetail(req, s));
   res.json({ ok: true });
 });
+router.post(`${OFF}/build-all`, (req, res) => {
+  const r = offline.buildAll(req.params.id, req.admin.username);
+  if (r.built.length) logTestAction(req, 'offline_build', null, offDetail(req, offline.loadSeries(req.params.id), `Phases ${r.built.join(', ')} (${r.sets} sets each), built together`));
+  res.json(r);
+});
 router.post(`${OFF}/phases/:ph/build`, (req, res) => {
   const r = offline.buildPhase(req.params.id, req.params.ph, req.admin.username);
   logTestAction(req, 'offline_build', null, offDetail(req, offline.loadSeries(req.params.id), `Phase ${r.phase} (${r.sets} sets)`));
@@ -125,7 +184,7 @@ router.post(`${OFF}/phases/:ph/build`, (req, res) => {
 });
 router.post(`${OFF}/phases/:ph/final`, (req, res) => {
   const s = offline.setFinal(req.params.id, req.params.ph, !!req.body.final, req.admin.username);
-  logTestAction(req, req.body.final ? 'offline_final' : 'offline_unlock', null, offDetail(req, s, `Phase ${req.params.ph}`));
+  logTestAction(req, 'offline_final', null, offDetail(req, s, `Phase ${req.params.ph}`));
   res.json({ ok: true });
 });
 router.get(`${OFF}/phases/:ph`, (req, res) => res.json(offline.phaseDoc(req.params.id, req.params.ph)));
@@ -145,33 +204,24 @@ router.get(`${OFF}/verify`, (req, res) => res.json(offline.verify(req.params.id)
 // AI-written MCQs for a subject of this offline exam, from the syllabus of the online exam it is based on. Every
 // question passes the format checks and an independent answer check; it then waits in the Question Bank for review.
 const offGenLimiter = rateLimit({ windowMs: 60000, limit: 6, message: { error: 'Too many generation requests, wait a minute.' } });
-router.post(`${OFF}/generate`, offGenLimiter, async (req, res) => {
+// Runs in the background on the server (a long run is no longer cut off by Cloudflare's 100-second limit); the page
+// asks for progress. One run can cover one subject or every subject and level a phase is short of.
+router.post(`${OFF}/generate`, offGenLimiter, (req, res) => {
   const s = offline.loadSeries(req.params.id);
-  const sec = s.sections.find((x) => x.name === req.body.section) || fail(400, 'Choose a subject');
-  const count = v.int(req.body.count, 'Number of questions', { min: 1, max: 50 });
-  const difficulty = ['easy', 'medium', 'hard'].includes(req.body.difficulty) ? req.body.difficulty : 'medium';
-  const examName = `${s.exam_name} — ${s.departments}`;
-  const existing = all('SELECT text FROM questions WHERE exam_code = ? AND subject = ? ORDER BY id DESC LIMIT 300', s.exam_code, sec.name).map((r) => r.text);
-  const startedAt = new Date().toISOString();
-  const { questions: qs, rejected } = await gemini.generateQuestions({
-    examName, subject: sec.name, syllabus: sec.syllabus, count, difficulty, existing, examCode: s.exam_code,
-  });
-  const { passed, failed } = await gemini.verifyAnswers(qs, { examName, examCode: s.exam_code, subject: sec.name });
-  const keep = passed.map((i) => qs[i]);
-  const ids = tx(() => keep.map((q) => insertQuestion({
-    ...q, subject: sec.name, exam_code: s.exam_code, difficulty,
-    options: JSON.stringify(q.options), diagram: q.diagram ? JSON.stringify(q.diagram) : null, status: 'pending',
-  }, 'gemini')));
-  const last = get("SELECT id FROM ai_gen_usage WHERE kind = 'question_generation' AND exam_code = ? AND subject = ? ORDER BY id DESC LIMIT 1", s.exam_code, sec.name);
-  if (last && ids.length) run('UPDATE ai_gen_usage SET questions = questions + ? WHERE id = ?', ids.length, last.id);
-  // What this request cost (writing + answer check), from the AI usage meter.
-  const usd = get(`SELECT COALESCE(SUM(cost_usd), 0) c FROM ai_gen_usage WHERE at >= ? AND exam_code = ? AND subject = ?
-    AND kind IN ('question_generation', 'answer_check')`, startedAt, s.exam_code, sec.name).c;
-  const inr = fx.inrOn(usd, fx.istDay());
-  logTestAction(req, 'offline_generate', null, offDetail(req, s, `${sec.name}: ${ids.length} of ${count} ${difficulty} added for review, ₹${inr}`));
-  res.json({ requested: count, added: ids.length, format_rejected: rejected.length, check_failed: failed.length, reasons: failed.slice(0, 10).map((f) => f.reason),
-    cost_inr: inr, cost_per_question_inr: ids.length ? Math.round((inr / ids.length) * 100) / 100 : null });
+  const b = req.body || {};
+  const items = Array.isArray(b.items) ? b.items : [{ section: b.section, difficulty: b.difficulty, count: b.count }];
+  const mode = b.mode === 'bulk' ? 'bulk' : 'fast';
+  const id = offGen.start(s, items, req.admin.username, insertQuestion, mode);
+  const total = items.reduce((n, x) => n + (Number(x.count) || 0), 0);
+  logTestAction(req, 'offline_generate', null, offDetail(req, s, `${mode === 'bulk' ? 'low-cost bulk ' : ''}run ${id} started: ${items.length === 1 ? `${items[0].section} ${items[0].difficulty}, ` : `${items.length} subject/level parts, `}${total} questions asked`));
+  res.json(offGen.job(s, id));
 });
+router.get(`${OFF}/generate/plan`, (req, res) => res.json(offGen.plan(offline.loadSeries(req.params.id), req.query.phases, offline.mixCounts)));
+router.post(`${OFF}/generate/estimate`, (req, res) => res.json(offGen.estimate(offline.loadSeries(req.params.id), (Array.isArray(req.body.items) ? req.body.items : [])
+  .map((x) => ({ section: String(x.section || ''), count: Math.max(0, Math.min(2000, Math.floor(Number(x.count) || 0))) })).filter((x) => x.count > 0))));
+router.get(`${OFF}/generate/latest`, (req, res) => res.json(offGen.latest(offline.loadSeries(req.params.id))));
+router.get(`${OFF}/generate/:job`, (req, res) => res.json(offGen.job(offline.loadSeries(req.params.id), req.params.job)));
+router.get(`${OFF}/ai-stats`, (req, res) => res.json(offGen.stats(offline.loadSeries(req.params.id))));
 
 // ---------------- dashboard ----------------
 router.get('/stats', (req, res) => {
@@ -724,6 +774,9 @@ const parseQ = (q) => ({ ...q, options: JSON.parse(q.options), diagram: q.diagra
 const Q_FIELDS = ['subject', 'exam_code', 'topic', 'difficulty', 'text', 'options', 'correct_index', 'explanation', 'status', 'diagram', 'options_format'];
 const insertQuestion = (q, source) => run(`INSERT INTO questions (${Q_FIELDS.join(', ')}, source) VALUES (${Q_FIELDS.map(() => '?').join(', ')}, ?)`,
   ...Q_FIELDS.map((f) => q[f]), source).lastInsertRowid;
+
+// Low-cost bulk runs that Google was still working on when the server restarted carry on.
+setImmediate(() => offGen.init(insertQuestion, offline.loadSeries));
 
 router.get('/questions', (req, res) => {
   const where = [];

@@ -9,6 +9,7 @@
   const handle = (fn) => async (...a) => {
     try { return await fn(...a); } catch (e) {
       if (e.status === 401) { location.href = '/admin/login.html'; return undefined; }
+      if (e.status === 423) { lockScreen(); return undefined; }
       toast(e.message, 'error');
       return undefined;
     }
@@ -33,7 +34,37 @@
       return;
     }
     window.addEventListener('hashchange', route);
+    const acc = await api('/api/admin/offline-access').catch(() => ({ open: false }));
+    if (!acc.open) { lockScreen(acc.sent_to); return; }
     route();
+  }
+
+  // Offline papers open only with a one-time code mailed to the Controller of Examinations.
+  function lockScreen(to = 'coe@kluniversity.in') {
+    const code = el('input', { type: 'text', inputmode: 'numeric', maxlength: 6, autocomplete: 'one-time-code', placeholder: '6-digit code' });
+    const msg = el('div.small.mt');
+    const send = el('button.btn', { type: 'button', text: 'Send access code' });
+    const ok = el('button.btn.green', { type: 'button', text: 'Open offline papers' });
+    send.addEventListener('click', handle(() => withBusy(send, async () => {
+      const r = await api('/api/admin/offline-access/send', { method: 'POST' });
+      clear(msg).append(el('span', { text: `Code sent to ${r.sent_to}. It is valid for 10 minutes. Ask the Controller of Examinations for it.` }));
+      send.textContent = 'Send a new code';
+      code.focus();
+    })));
+    const verifyCode = handle(() => withBusy(ok, async () => {
+      await api('/api/admin/offline-access/verify', { method: 'POST', body: { code: code.value.trim() } });
+      toast('Offline papers opened for 4 hours', 'success');
+      route();
+    }));
+    ok.addEventListener('click', verifyCode);
+    code.addEventListener('keydown', (e) => { if (e.key === 'Enter') verifyCode(); });
+    clear(view).append(el('div.card.off-lock', [
+      el('div.card-title', { text: 'Offline question papers are locked' }),
+      el('p', { text: `Only the Examination Section can open the offline question papers. A one-time access code is emailed to ${to}; nobody else receives it.` }),
+      el('div.row', [send]),
+      el('div.row.mt', [field('Access code', code), el('div.field', [el('label', { text: ' ' }), ok])]),
+      msg,
+    ]));
   }
 
   function route() {
@@ -166,51 +197,159 @@
         ['Repeat check', v.repeated_questions === 0 ? `✓ No question repeated across the ${v.papers} papers built so far` : `✗ ${v.repeated_questions} questions repeated — contact support`],
       ].map(([k, val]) => el('tr', [el('th', { text: k }), el('td', { text: val })])))),
     ]);
-    clear(view).append(head, summary, capacityCard(s), phasesCard(s), syllabusCard(s));
+    const [st, pl, last] = await Promise.all([api(`${API}/series/${id}/ai-stats`), api(`${API}/series/${id}/generate/plan?phases=1`), api(`${API}/series/${id}/generate/latest`)]);
+    clear(view).append(head, summary, capacityCard(s, st), aiCard(s, st, pl, last), phasesCard(s), syllabusCard(s));
   }
 
-  function capacityCard(s) {
+  const mins = (sec) => (sec >= 3600 ? `${Math.floor(sec / 3600)} h ${Math.round((sec % 3600) / 60)} min` : sec >= 60 ? `${Math.floor(sec / 60)} min ${sec % 60} s` : `${sec} s`);
+  const LEVEL = { easy: 'Easy', medium: 'Medium', hard: 'Hard' };
+  const thead = (cols) => el('thead', el('tr', cols.map(([h, n]) => el(`th${n ? '.num' : ''}`, { text: h }))));
+
+  function capacityCard(s, st) {
     const allNeed = s.capacity.map((c) => Math.max(0, c.needed_all - c.used - c.free));
-    const rows = s.capacity.map((c, i) => el('tr', [
-      el('td', { text: c.section }),
-      el('td.num', { text: c.per_paper }),
-      el('td.num', { text: c.per_phase }),
-      el('td.num', { text: c.approved }),
-      el('td.num', { text: c.used }),
-      el('td.num', { text: c.free }),
-      el(`td.num.${c.phases_possible > 0 ? 'ok' : 'short'}`, { text: c.phases_possible }),
-      el(`td.num.${allNeed[i] ? 'short' : 'ok'}`, { text: allNeed[i] ? `${allNeed[i]} more` : 'Enough' }),
-    ]));
-    const sec = el('select', s.sections.map((x) => el('option', { value: x.name, text: x.name })));
-    const short = s.capacity.findIndex((c, i) => allNeed[i] > 0);
-    if (short >= 0) sec.value = s.capacity[short].section;
-    const count = el('input', { type: 'number', min: 1, max: 50, value: 25 });
-    const diff = el('select', [['easy', 'Easy'], ['medium', 'Medium'], ['hard', 'Hard']].map(([val, t]) => el('option', { value: val, text: t, selected: val === 'medium' })));
-    const out = el('div.small.mt');
-    const btn = el('button.btn.purple', { type: 'button', text: 'Generate with AI' });
-    btn.addEventListener('click', handle(() => withBusy(btn, async () => {
-      clear(out).append(el('span.muted', { text: 'Writing questions from the syllabus, then solving each one again to check the answer key… this can take a minute or two.' }));
-      const r = await api(`${API}/series/${s.id}/generate`, { method: 'POST', body: { section: sec.value, count: Number(count.value), difficulty: diff.value } });
-      clear(out).append(
-        el('div', { text: `${r.added} of ${r.requested} ${sec.value} MCQs added to the Question Bank for review (status: pending).` }),
-        r.check_failed ? el('div.muted', { text: `${r.check_failed} dropped by the answer check${r.reasons.length ? ` (e.g. ${[...new Set(r.reasons)].slice(0, 3).join('; ')})` : ''}.` }) : null,
-        r.format_rejected ? el('div.muted', { text: `${r.format_rejected} dropped by the format checks.` }) : null,
-        el('div.muted', { text: `AI cost of this run: ₹${r.cost_inr}${r.cost_per_question_inr !== null ? ` (₹${r.cost_per_question_inr} per accepted question, writing + answer check)` : ''}.` }),
-        el('div', ['Approve them in ', el('a', { href: `/admin/#/bank`, target: '_blank', rel: 'noopener', text: 'Admin → Question Bank' }), ' (filter: pending). Only approved questions go into papers.']),
-      );
-    })));
+    const rows = s.capacity.map((c, i) => {
+      const a = st.per.find((x) => x.section === c.section) || {};
+      return el('tr', [
+        el('td', { text: c.section }),
+        el('td.num', { text: c.per_paper }),
+        el('td.num', { text: c.approved }),
+        el('td.num', { text: c.used }),
+        el('td.num', { text: c.free }),
+        el(`td.num.${a.sets_possible > 0 ? 'ok' : 'short'}`, { text: a.sets_possible ?? '—' }),
+        el(`td.num.${c.phases_possible > 0 ? 'ok' : 'short'}`, { text: c.phases_possible }),
+        el(`td.num.${allNeed[i] ? 'short' : 'ok'}`, { text: allNeed[i] ? `${allNeed[i]} more` : 'Enough' }),
+      ]);
+    });
     return el('div.card.mt', [
       el('div.card-title', { text: 'Question bank for this offline exam' }),
       el('div.table-wrap', el('table.table.off-cap', [
-        el('thead', el('tr', [['Subject'], ['Per paper', 1], ['Per phase', 1], ['Approved in bank', 1], ['Used in papers', 1], ['Unused', 1], ['Phases possible', 1], ['For all phases', 1]]
-          .map(([h, n]) => el(`th${n ? '.num' : ''}`, { text: h })))),
+        thead([['Subject'], ['Per paper', 1], ['Approved in bank', 1], ['Used in papers', 1], ['Unused', 1], ['Sets possible', 1], ['Phases possible', 1], ['For all phases', 1]]),
         el('tbody', rows),
       ])),
+      el('div.off-note', { text: `With the unused approved questions you can still build ${st.sets_possible} more set${st.sets_possible === 1 ? '' : 's'} (${st.phases_possible} more phase${st.phases_possible === 1 ? '' : 's'} of ${s.sets_per_phase} sets). The subject with the fewest questions decides.` }),
       el('div.off-note.muted', { text: 'Only approved questions not used in any other set or phase of this offline exam are taken. Questions seen by the fewest online candidates are taken first.' }),
-      el('div.card-title.mt', { text: 'Add questions with AI (MCQs only)' }),
-      el('p.small.muted', { text: 'Gemini writes new 4-option MCQs from this subject\'s syllabus. Each question passes the formula/diagram checks and an independent answer check (solved again without the key); any question whose answer does not match, or that has more than one or no correct option, is dropped. New questions wait in the Question Bank for review.' }),
-      el('div.row', [field('Subject', sec), field('How many (max 50)', count), field('Difficulty', diff), el('div.field', [el('label', { text: ' ' }), btn])]),
-      out,
+    ]);
+  }
+
+  // AI questions: what was written so far (count, cost, time), one-click filling of the next phase(s), and single runs.
+  // Every run works in the background on the server, so it is never cut off by Cloudflare's 100-second limit (524).
+  function aiCard(s, st, pl, last) {
+    const statsRows = st.per.map((a) => el('tr', [
+      el('td', { text: a.section }), el('td.num', { text: a.generated }), el('td.num', { text: a.approved }),
+      el('td.num', { text: a.pending }), el('td.num', { text: a.rejected }), el('td.num', { text: `₹${a.cost_inr.toFixed(2)}` }),
+    ]));
+    const tot = st.per.reduce((t, a) => ({ g: t.g + a.generated, ap: t.ap + a.approved, p: t.p + a.pending, r: t.r + a.rejected }), { g: 0, ap: 0, p: 0, r: 0 });
+    statsRows.push(el('tr', [el('th', { text: 'Total' }), el('th.num', { text: tot.g }), el('th.num', { text: tot.ap }), el('th.num', { text: tot.p }), el('th.num', { text: tot.r }), el('th.num', { text: `₹${st.cost_inr.toFixed(2)}` })]));
+
+    const progress = el('div.off-job.mt');
+    let timer = null;
+    const showJob = (j) => {
+      clear(progress);
+      if (!j) return;
+      const running = j.status === 'running';
+      progress.append(
+        el('div', [el('strong', { text: `${j.mode === 'bulk' ? 'Low-cost bulk' : 'Fast'} AI run ${running ? 'in progress… ' : j.status === 'done' ? 'finished. ' : `${j.status}. `}` }),
+          el('span', { text: `${j.added} of ${j.requested} questions added · time ${mins(j.seconds)} · cost ₹${j.cost_inr.toFixed(2)} · by ${j.admin}` })]),
+        running && j.note ? el('div.small', { text: j.note }) : null,
+        el('div.table-wrap', el('table.table.off-cap', [
+          thead([['Subject'], ['Level'], ['Asked', 1], ['Added', 1], ['Dropped by checks', 1], ['State']]),
+          el('tbody', j.items.map((x) => el('tr', [
+            el('td', { text: x.section }), el('td', { text: LEVEL[x.difficulty] }), el('td.num', { text: x.count }), el('td.num', { text: x.added }),
+            el('td.num', { text: x.dropped }), el('td', { text: x.done ? (x.added >= x.count ? '✓ done' : `done, short${x.error ? ` (${x.error})` : ''}`) : running ? 'working…' : 'stopped' }),
+          ]))),
+        ])),
+        running ? el('div.small.muted', { text: 'This runs on the server: you can keep working or come back later. New questions wait in the Question Bank for review.' })
+          : el('div.small', ['Approve the new questions in ', el('a', { href: '/admin/#/bank', target: '_blank', rel: 'noopener', text: 'Admin → Question Bank' }), ' (filter: pending). Only approved questions go into papers.']),
+      );
+      if (running) {
+        clearTimeout(timer);
+        timer = setTimeout(handle(async () => {
+          if (!document.body.contains(progress)) return;
+          const n = await api(`${API}/series/${s.id}/generate/${j.id}`);
+          if (n.status !== 'running') { route(); return; }
+          showJob(n);
+        }), j.mode === 'bulk' ? 30000 : 4000);
+      }
+    };
+    const modeOf = (name) => (view.querySelector(`input[name="${name}"]:checked`) || {}).value || 'fast';
+    const startRun = async (items, mode) => {
+      const j = await api(`${API}/series/${s.id}/generate`, { method: 'POST', body: { items, mode } });
+      toast(`${mode === 'bulk' ? 'Low-cost bulk' : 'Fast'} AI run started: ${j.requested} questions`, 'success');
+      showJob(j);
+    };
+
+    // Time and cost before starting, for both ways of running: fast (normal price) and low-cost bulk (half price).
+    const estBox = (items, box) => handle(async () => {
+      clear(box);
+      if (!items.length) return;
+      const e = await api(`${API}/series/${s.id}/generate/estimate`, { method: 'POST', body: { items } });
+      box.append(el('div.off-est', [
+        el('div', { text: `Estimate for ${e.questions} questions:` }),
+        el('div', [el('strong', { text: 'Fast: ' }), `about ${mins(e.fast.seconds)} · about ₹${Math.round(e.fast.cost_inr)} (₹${e.fast.per_question_inr} per question)`]),
+        el('div', [el('strong', { text: 'Low-cost bulk: ' }), `about ₹${Math.round(e.bulk.cost_inr)} (₹${e.bulk.per_question_inr} per question) — half price; ${e.bulk.note}`]),
+        e.price_rise_note ? el('div.muted', { text: e.price_rise_note }) : null,
+      ]));
+    })();
+    const modePick = (name) => el('div.off-mode', [
+      el('label', [el('input', { type: 'radio', name, value: 'bulk', checked: true }), ' Low-cost bulk (half price, slower)']),
+      el('label', [el('input', { type: 'radio', name, value: 'fast' }), ' Fast (normal price)']),
+    ]);
+
+    // One click: everything the next phase(s) are short of, all subjects and levels together.
+    const phases = el('select', Array.from({ length: Math.max(1, pl.phases_left) }, (_, i) => el('option', { value: i + 1, text: `${i + 1} phase${i ? 's' : ''}` })));
+    const planBox = el('div');
+    const planEst = el('div');
+    const fillBtn = el('button.btn.purple', { type: 'button', text: 'Generate all for the phase' });
+    let cur = pl;
+    const showPlan = (p) => {
+      cur = p;
+      const need = p.rows.filter((r) => r.generate);
+      clear(planBox).append(need.length ? el('div.table-wrap', el('table.table.off-cap', [
+        thead([['Subject'], ['Level'], ['Needed', 1], ['Unused approved', 1], ['Waiting review', 1], ['Will generate', 1]]),
+        el('tbody', need.map((r) => el('tr', [el('td', { text: r.section }), el('td', { text: LEVEL[r.difficulty] }), el('td.num', { text: r.need }), el('td.num', { text: r.free }), el('td.num', { text: r.pending }), el('td.num', { text: r.generate })]))),
+      ])) : el('div.small', { text: p.phases_left ? `Enough questions (unused approved + waiting review) for the next ${p.phases} phase${p.phases > 1 ? 's' : ''}. Nothing to generate.` : 'All phases are built.' }));
+      estBox(need.map((r) => ({ section: r.section, count: r.generate })), planEst);
+      fillBtn.disabled = !need.length;
+      fillBtn.textContent = need.length ? `Generate all ${p.total_generate} questions for ${p.phases} phase${p.phases > 1 ? 's' : ''}` : 'Nothing to generate';
+    };
+    showPlan(pl);
+    phases.addEventListener('change', handle(async () => showPlan(await api(`${API}/series/${s.id}/generate/plan?phases=${phases.value}`))));
+    fillBtn.addEventListener('click', handle(() => withBusy(fillBtn, async () => {
+      const items = cur.rows.filter((r) => r.generate).map((r) => ({ section: r.section, difficulty: r.difficulty, count: r.generate }));
+      const mode = modeOf('fillMode');
+      if (!(await confirmBox('Generate for the phase', `Write ${cur.total_generate} new questions with AI (${mode === 'bulk' ? 'low-cost bulk, half price, slower' : 'fast, normal price'}) for ${items.length} subject/level parts, all at the same time? They wait in the Question Bank for review.`, 'Generate', 'green'))) return;
+      await startRun(items, mode);
+    })));
+
+    // Single subject and level.
+    const sec = el('select', s.sections.map((x) => el('option', { value: x.name, text: x.name })));
+    const count = el('input', { type: 'number', min: 1, max: 2000, value: 25 });
+    const diff = el('select', Object.entries(LEVEL).map(([val, t]) => el('option', { value: val, text: t, selected: val === 'medium' })));
+    const btn = el('button.btn.secondary', { type: 'button', text: 'Generate' });
+    const oneEst = el('div');
+    const reEst = () => estBox([{ section: sec.value, count: Number(count.value) || 0 }], oneEst);
+    [sec, count, diff].forEach((x) => x.addEventListener('change', reEst));
+    reEst();
+    btn.addEventListener('click', handle(() => withBusy(btn, () => startRun([{ section: sec.value, difficulty: diff.value, count: Number(count.value) }], modeOf('oneMode')))));
+
+    showJob(last);
+    return el('div.card.mt', [
+      el('div.card-title', { text: 'AI questions for this exam' }),
+      el('div.table-wrap', el('table.table.off-cap', [
+        thead([['Subject'], ['Generated', 1], ['Approved', 1], ['Waiting review', 1], ['Rejected', 1], ['AI cost', 1]]),
+        el('tbody', statsRows),
+      ])),
+      el('div.off-note.muted', { text: `${st.runs ? `Time taken by the ${st.runs} AI run${st.runs > 1 ? 's' : ''} started on this page: ${mins(st.seconds)}. ` : ''}Counts and cost cover all AI questions of ${s.exam_code} in the bank (writing + answer check).` }),
+      el('div.card-title.mt', { text: 'Generate everything the next phase needs, in one go' }),
+      el('p.small.muted', { text: 'Works out, for every subject and difficulty, how many questions the phase still lacks (after unused approved and waiting-review questions) and writes them all at once. Subjects and levels run side by side, so it is much faster than one subject at a time. About 15% extra is asked for, because the answer check drops some.' }),
+      el('div.row', [field('For the next', phases), field('How to run', modePick('fillMode')), el('div.field', [el('label', { text: ' ' }), fillBtn])]),
+      planEst,
+      planBox,
+      el('div.card-title.mt', { text: 'Or generate one subject and level' }),
+      el('p.small.muted', { text: 'Gemini writes new 4-option MCQs from the subject\'s syllabus; each passes the formula/diagram checks and an independent answer check (solved again without the key).' }),
+      el('div.row', [field('Subject', sec), field('How many (max 2000)', count), field('Difficulty', diff), field('How to run', modePick('oneMode')), el('div.field', [el('label', { text: ' ' }), btn])]),
+      oneEst,
+      progress,
     ]);
   }
 
@@ -243,21 +382,33 @@
         }));
         acts.append(b);
       }
-      if (p.built) {
-        const f = el(`button.btn.sm.${p.final ? 'secondary' : 'green'}`, { type: 'button', text: p.final ? 'Unlock' : 'Mark final (printed)' });
+      if (p.built && !p.final) {
+        const f = el('button.btn.sm.green', { type: 'button', text: 'Mark final (printed)' });
         f.addEventListener('click', handle(async () => {
-          const msg = p.final ? `Unlock Phase ${p.phase}? It can then be rebuilt, and its frozen copy is discarded.` : `Mark Phase ${p.phase} as final? Its papers are frozen exactly as they are now: later edits in the question bank do not change them, and the phase cannot be rebuilt until it is unlocked.`;
-          if (!(await confirmBox(p.final ? 'Unlock phase' : 'Mark phase final', msg, p.final ? 'Unlock' : 'Mark final', p.final ? 'danger' : 'green'))) return;
-          await api(`${API}/series/${s.id}/phases/${p.phase}/final`, { method: 'POST', body: { final: !p.final } });
+          if (!(await confirmBox('Mark phase final', `Mark Phase ${p.phase} as final? Its papers are frozen for good exactly as they are now. Nobody can unlock, rebuild or change them afterwards, and later edits in the question bank do not change them either.`, 'Mark final for good', 'green'))) return;
+          await api(`${API}/series/${s.id}/phases/${p.phase}/final`, { method: 'POST', body: { final: true } });
           route();
         }));
         acts.append(f);
       }
+      if (p.final) acts.append(el('span.small.muted', { text: '🔒 Final: locked for good' }));
       box.append(acts);
       return box;
     });
+    const notBuilt = s.phase_list.filter((p) => !p.built && !p.sets.length).length;
+    const allBtn = el('button.btn.green', { type: 'button', text: `Build all ${notBuilt} remaining phase${notBuilt === 1 ? '' : 's'} (${notBuilt * s.sets_per_phase} sets)` });
+    allBtn.addEventListener('click', handle(async () => {
+      if (!(await confirmBox('Build all remaining phases', `Build Phases ${s.phase_list.filter((p) => !p.built && !p.sets.length).map((p) => p.phase).join(', ')} now, ${s.sets_per_phase} sets each, with no question repeated in any set or phase? Phases already built or final are not touched.`, 'Build all', 'green'))) return;
+      await withBusy(allBtn, async () => {
+        const r = await api(`${API}/series/${s.id}/build-all`, { method: 'POST' });
+        if (r.built.length) toast(`Built Phase${r.built.length > 1 ? 's' : ''} ${r.built.join(', ')}: ${r.sets} sets × ${r.questions_per_set} MCQs each`, 'success');
+        if (r.stopped) toast(`Stopped at Phase ${r.stopped.phase}: ${r.stopped.reason}`, 'error');
+      });
+      route();
+    }));
     return el('div.card.mt', [
       el('div.card-title', { text: 'Phases and sets' }),
+      notBuilt ? el('div.row', [allBtn, el('span.small.muted', { text: 'Builds every phase not built yet in one go; stops at the first phase the bank does not have enough approved questions for.' })]) : null,
       el('p.small.muted', { text: 'Build each phase when you need it. Every set is a separate Word question paper with its own Word answer key, in the KL paper format (header, SET NO, sections, Q1… with options (A)–(D), page numbers).' }),
       el('div.off-grid', cards),
     ]);

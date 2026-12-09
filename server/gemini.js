@@ -28,7 +28,7 @@ function meterCall(model, usage, meter) {
   try {
     const tin = Number(usage?.promptTokenCount) || 0;
     const tout = (Number(usage?.candidatesTokenCount) || 0) + (Number(usage?.thoughtsTokenCount) || 0);
-    const [pin, pout] = pricePerM(model);
+    const [pin, pout] = pricePerM(model).map((x) => x * (meter.discount || 1));
     return run('INSERT INTO ai_gen_usage (at, kind, exam_code, subject, model, tokens_in, tokens_out, cost_usd, questions) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
       new Date().toISOString(), meter.kind || 'other', meter.exam_code || '', meter.subject || '', model, tin, tout, (tin * pin + tout * pout) / 1e6, meter.questions || 0).lastInsertRowid;
   } catch { return null; }
@@ -137,25 +137,10 @@ function cleanQuestion(q) {
   };
 }
 
-/**
- * Generates `count` validated MCQs in batches. `existing` holds question texts already
- * in the bank so Gemini is steered away from duplicates and exact repeats are dropped.
- */
-async function generateQuestions({ examName, subject, syllabus, count, difficulty, focus, existing = [], examCode = '' }) {
-  const seen = new Set(existing.map(norm));
-  const out = [];
-  const rejected = [];
-  let lastError = null;
-  let attempts = 0;
-  while (out.length < count && attempts < Math.ceil(count / BATCH) + 3) {
-    attempts++;
-    const n = Math.min(BATCH, count - out.length);
-    const avoid = [...existing.slice(-25), ...out.slice(-15).map((q) => q.text)]
-      .map((t) => `- ${t.slice(0, 140)}`).join('\n');
-
-    // The fixed part (role, syllabus, rules) comes first and the per-request part (how many, difficulty, what to
-    // avoid) last: Gemini caches a repeated prompt prefix, so later batches of the same subject pay less for input.
-    const prompt = `You are a senior question-paper setter for "${examName}", an entrance examination conducted by KL University (India).
+// The prompt that writes MCQs. The fixed part (role, syllabus, rules) comes first and the per-request part (how many,
+// difficulty, what to avoid) last: Gemini caches a repeated prompt prefix, so later calls of a subject pay less for input.
+function genPrompt({ examName, subject, syllabus, n, difficulty, focus, avoid }) {
+  return `You are a senior question-paper setter for "${examName}", an entrance examination conducted by KL University (India).
 You write ORIGINAL multiple-choice questions (MCQs only, never descriptive) for the section "${subject}".
 Syllabus to cover (spread questions across these topics):
 """
@@ -190,6 +175,25 @@ Structures and diagrams (use only where the question genuinely needs a picture):
 
 TASK: write ${n} questions now. Difficulty: ${difficulty}.
 ${focus ? `Focus especially on: ${focus}\n` : ''}${avoid ? `Do not repeat or paraphrase these existing questions:\n${avoid}\n` : ''}`;
+}
+
+/**
+ * Generates `count` validated MCQs in batches. `existing` holds question texts already
+ * in the bank so Gemini is steered away from duplicates and exact repeats are dropped.
+ */
+async function generateQuestions({ examName, subject, syllabus, count, difficulty, focus, existing = [], examCode = '' }) {
+  const seen = new Set(existing.map(norm));
+  const out = [];
+  const rejected = [];
+  let lastError = null;
+  let attempts = 0;
+  while (out.length < count && attempts < Math.ceil(count / BATCH) + 3) {
+    attempts++;
+    const n = Math.min(BATCH, count - out.length);
+    const avoid = [...existing.slice(-25), ...out.slice(-15).map((q) => q.text)]
+      .map((t) => `- ${t.slice(0, 140)}`).join('\n');
+
+    const prompt = genPrompt({ examName, subject, syllabus, n, difficulty, focus, avoid });
 
     let raw;
     try {
@@ -244,6 +248,30 @@ ${list}`;
   return out;
 }
 
+const CHECK_SCHEMA = { type: 'ARRAY', items: { type: 'OBJECT', properties: { item: { type: 'INTEGER' }, answer: { type: 'STRING', enum: ['A', 'B', 'C', 'D'] }, correct_count: { type: 'INTEGER' }, issue: { type: 'STRING' } }, required: ['item', 'answer', 'correct_count', 'issue'] } };
+function checkPrompt(chunk, i, { examName, subject }) {
+  const list = chunk.map((q, k) => [`ITEM ${i + k}`, q.text, ...q.options.map((o, j) => `(${'ABCD'[j]}) ${o}`)].join('\n')).join('\n\n');
+  return `You are an expert examiner checking multiple-choice questions for "${examName}" (${subject}), a KL University entrance examination.
+Solve every item yourself, step by step, carefully. Formulas are in LaTeX ($...$, chemistry in \\ce{...}).
+For each item report:
+- answer: the letter of the single correct option (A, B, C or D);
+- correct_count: how many options are actually correct (0 if none is right, 2 or more if several are right);
+- issue: "" if the item is sound, otherwise a short note (ambiguous wording, missing data, wrong units, factual error).
+Items:
+${list}`;
+}
+// Keeps a question only if the solver picked the keyed option and found exactly one correct option.
+function judge(chunk, arr, i, passed, failed) {
+  chunk.forEach((q, k) => {
+    const r = Array.isArray(arr) ? arr.find((x) => x.item === i + k) : null;
+    if (!r) failed.push({ index: i + k, reason: 'not checked' });
+    else if (r.correct_count !== 1) failed.push({ index: i + k, reason: r.correct_count ? 'more than one correct option' : 'no correct option' });
+    else if ('ABCD'.indexOf(r.answer) !== q.correct_index) failed.push({ index: i + k, reason: 'answer key disagrees with the check' });
+    else if (String(r.issue || '').trim()) failed.push({ index: i + k, reason: String(r.issue).slice(0, 120) });
+    else passed.push(i + k);
+  });
+}
+
 // Independent check of generated MCQs: each question is solved again from scratch (without seeing the key) at
 // temperature 0. A question is kept only if the solver picks the same option as the key and finds exactly one
 // correct option. Returns the ids (array positions) that passed and the reasons for the rest.
@@ -252,20 +280,12 @@ async function verifyAnswers(questions, { examName, examCode = '', subject = '' 
   const failed = [];
   for (let i = 0; i < questions.length; i += 10) {
     const chunk = questions.slice(i, i + 10);
-    const list = chunk.map((q, k) => [`ITEM ${i + k}`, q.text, ...q.options.map((o, j) => `(${'ABCD'[j]}) ${o}`)].join('\n')).join('\n\n');
-    const prompt = `You are an expert examiner checking multiple-choice questions for "${examName}" (${subject}), a KL University entrance examination.
-Solve every item yourself, step by step, carefully. Formulas are in LaTeX ($...$, chemistry in \\ce{...}).
-For each item report:
-- answer: the letter of the single correct option (A, B, C or D);
-- correct_count: how many options are actually correct (0 if none is right, 2 or more if several are right);
-- issue: "" if the item is sound, otherwise a short note (ambiguous wording, missing data, wrong units, factual error).
-Items:
-${list}`;
+    const prompt = checkPrompt(chunk, i, { examName, subject });
     let arr = [];
     try {
       const raw = await callGemini(prompt, {
         temperature: 0, meter: { kind: 'answer_check', exam_code: examCode, subject },
-        schema: { type: 'ARRAY', items: { type: 'OBJECT', properties: { item: { type: 'INTEGER' }, answer: { type: 'STRING', enum: ['A', 'B', 'C', 'D'] }, correct_count: { type: 'INTEGER' }, issue: { type: 'STRING' } }, required: ['item', 'answer', 'correct_count', 'issue'] } },
+        schema: CHECK_SCHEMA,
       });
       arr = JSON.parse(raw);
     } catch (e) {
@@ -273,16 +293,63 @@ ${list}`;
       chunk.forEach((q, k) => failed.push({ index: i + k, reason: 'could not be checked' }));
       continue;
     }
-    chunk.forEach((q, k) => {
-      const r = Array.isArray(arr) ? arr.find((x) => x.item === i + k) : null;
-      if (!r) failed.push({ index: i + k, reason: 'not checked' });
-      else if (r.correct_count !== 1) failed.push({ index: i + k, reason: r.correct_count ? 'more than one correct option' : 'no correct option' });
-      else if ('ABCD'.indexOf(r.answer) !== q.correct_index) failed.push({ index: i + k, reason: 'answer key disagrees with the check' });
-      else if (String(r.issue || '').trim()) failed.push({ index: i + k, reason: String(r.issue).slice(0, 120) });
-      else passed.push(i + k);
-    });
+    judge(chunk, arr, i, passed, failed);
   }
   return { passed, failed };
+}
+
+
+// ---------- Gemini Batch mode: the same calls at half price, answered later (usually minutes, at most 24 hours) ----------
+const BATCH_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+// requests: [{ key, prompt, schema, temperature }]. Returns the batch name ("batches/…").
+async function batchSubmit(requests, displayName = 'kl-offline') {
+  const { key, model } = getConfig();
+  if (!key) fail(400, 'Gemini API key is not configured. Add it in Admin → Settings.');
+  const body = { batch: { display_name: displayName.slice(0, 60), input_config: { requests: { requests: requests.map((r) => ({
+    request: { contents: [{ role: 'user', parts: [{ text: r.prompt }] }],
+      generationConfig: { temperature: r.temperature ?? 0.7, ...(r.schema ? { responseMimeType: 'application/json', responseSchema: r.schema } : {}) } },
+    metadata: { key: r.key },
+  })) } } } };
+  const res = await fetch(`${BATCH_BASE}/models/${model}:batchGenerateContent`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(body), signal: AbortSignal.timeout(120000),
+  }).catch((e) => fail(502, `Could not reach Gemini: ${e.message}`));
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok || !json.name) fail(502, `Gemini batch error: ${json?.error?.message || `HTTP ${res.status}`}`);
+  return json.name;
+}
+// One look at a batch: { state, done, results: Map(key -> text or null) }. Usage is metered (at half price) when done.
+async function batchPoll(name, meter = {}) {
+  const { key, model } = getConfig();
+  const res = await fetch(`${BATCH_BASE}/${name}`, { headers: { 'x-goog-api-key': key }, signal: AbortSignal.timeout(120000) })
+    .catch((e) => fail(502, `Could not reach Gemini: ${e.message}`));
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) fail(502, `Gemini batch error: ${json?.error?.message || `HTTP ${res.status}`}`);
+  const m = json.metadata || {};
+  const state = m.state || json.state || '';
+  const finished = /SUCCEEDED|FAILED|CANCELLED|EXPIRED/.test(state);
+  if (!finished) return { state, done: false, stats: m.batchStats || {} };
+  const list = (m.output && m.output.inlinedResponses && m.output.inlinedResponses.inlinedResponses)
+    || (json.response && json.response.inlinedResponses && json.response.inlinedResponses.inlinedResponses) || [];
+  const results = new Map();
+  for (const it of list) {
+    const k = it.metadata && it.metadata.key;
+    const r = it.response;
+    if (r && r.usageMetadata) meterCall(model, r.usageMetadata, { ...meter, ...(meter.of ? meter.of(k) : {}), discount: 0.5 });
+    const text = r ? (r.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('') : '';
+    results.set(k, text || null);
+  }
+  return { state, done: true, ok: /SUCCEEDED/.test(state), results, stats: m.batchStats || {} };
+}
+// Cleans one batch answer of the question writer into questions (same checks as the interactive path).
+function parseGenerated(text) {
+  let arr;
+  try { arr = JSON.parse(text); } catch { return { questions: [], rejected: ['invalid JSON from Gemini'] }; }
+  const questions = [], rejected = [];
+  for (const item of Array.isArray(arr) ? arr : []) {
+    const q = cleanQuestion(item);
+    if (q.rejected) rejected.push(q.rejected); else questions.push(q);
+  }
+  return { questions, rejected };
 }
 
 async function suggestSyllabus({ examName, departments, subject, questionCount, examCode = '' }) {
@@ -298,4 +365,4 @@ async function testConnection() {
   return t.trim().slice(0, 50);
 }
 
-module.exports = { generateQuestions, verifyAnswers, classifyDifficulty, suggestSyllabus, testConnection, getConfig, pricePerM };
+module.exports = { genPrompt, checkPrompt, judge, CHECK_SCHEMA, QUESTION_SCHEMA, norm, batchSubmit, batchPoll, parseGenerated, BATCH, generateQuestions, verifyAnswers, classifyDifficulty, suggestSyllabus, testConnection, getConfig, pricePerM };

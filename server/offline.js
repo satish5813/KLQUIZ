@@ -200,7 +200,7 @@ function updateSeries(id, body) {
 
 function deleteSeries(id) {
   const s = loadSeries(id);
-  if (get('SELECT 1 FROM offline_papers WHERE series_id = ? AND final_at IS NOT NULL', s.id)) fail(409, 'Some papers are final (printed). Unlock them before deleting this offline exam.');
+  if (get('SELECT 1 FROM offline_papers WHERE series_id = ? AND final_at IS NOT NULL', s.id)) fail(409, 'Some papers are final (printed) and locked for good, so this offline exam cannot be deleted.');
   tx(() => {
     run('DELETE FROM offline_paper_questions WHERE series_id = ?', s.id);
     run('DELETE FROM offline_papers WHERE series_id = ?', s.id);
@@ -228,7 +228,7 @@ function buildPhase(id, phase, admin) {
   const ph = Number(phase);
   if (!Number.isInteger(ph) || ph < 1 || ph > s.phases) fail(400, `Phase must be from 1 to ${s.phases}`);
   if (get('SELECT 1 FROM offline_papers WHERE series_id = ? AND phase = ? AND final_at IS NOT NULL', s.id, ph)) {
-    fail(409, `Phase ${ph} is final (printed). Unlock it before building it again.`);
+    fail(409, `Phase ${ph} is final (printed) and locked for good. It cannot be rebuilt.`);
   }
   const sets = s.sets_per_phase;
   return tx(() => {
@@ -285,6 +285,20 @@ function buildPhase(id, phase, admin) {
   });
 }
 
+// Builds every phase that is not built yet, in order (built and final phases are left as they are). Stops at the
+// first phase the bank is too short for; the phases before it stay built.
+function buildAll(id, admin) {
+  const s = loadSeries(id);
+  const builtPhases = new Set(all('SELECT DISTINCT phase FROM offline_papers WHERE series_id = ?', s.id).map((r) => r.phase));
+  const built = [];
+  let stopped = null;
+  for (let ph = 1; ph <= s.phases; ph++) {
+    if (builtPhases.has(ph)) continue;
+    try { built.push(buildPhase(s.id, ph, admin).phase); } catch (e) { stopped = { phase: ph, reason: e.message }; break; }
+  }
+  return { built, stopped, sets: s.sets_per_phase, questions_per_set: totalQuestions(s) };
+}
+
 // One paper with its questions in print order (options already in the paper's order; key = the correct letter).
 function paperContent(p) {
   if (p.snapshot) return JSON.parse(p.snapshot);
@@ -313,16 +327,16 @@ function phaseDoc(id, phase) {
   };
 }
 
-// Final: the paper's content is frozen as printed (later edits in the bank do not change it) and it cannot be rebuilt.
+// Final: the paper's content is frozen as printed (later edits in the bank do not change it); it can never be rebuilt or unlocked.
 function setFinal(id, phase, final, admin) {
   const s = loadSeries(id);
   const ph = Number(phase);
   const papers = all('SELECT * FROM offline_papers WHERE series_id = ? AND phase = ?', s.id, ph);
   if (papers.length !== s.sets_per_phase) fail(409, `Build all ${s.sets_per_phase} sets of Phase ${ph} first`);
+  // Final is for good: once a phase is marked final nobody can unlock, rebuild or change its papers.
+  if (!final) fail(403, `Phase ${ph} is final and locked for good. It cannot be unlocked.`);
   tx(() => papers.forEach((p) => {
-    if (final) {
-      if (!p.final_at) run('UPDATE offline_papers SET final_at = ?, final_by = ?, snapshot = ? WHERE id = ?', new Date().toISOString(), admin, JSON.stringify(paperContent(p)), p.id);
-    } else run('UPDATE offline_papers SET final_at = NULL, final_by = NULL, snapshot = NULL WHERE id = ?', p.id);
+    if (!p.final_at) run('UPDATE offline_papers SET final_at = ?, final_by = ?, snapshot = ? WHERE id = ?', new Date().toISOString(), admin, JSON.stringify(paperContent(p)), p.id);
   }));
   return s;
 }
@@ -407,4 +421,4 @@ function phaseFiles(id, phase, kind, setCode) {
 
 const inOfflinePaper = (qid) => !!get('SELECT 1 FROM offline_paper_questions WHERE question_id = ? LIMIT 1', qid);
 
-module.exports = { missingImages, saveImages, phaseFiles, sourceTests, listSeries, createSeries, updateSeries, deleteSeries, summary, loadSeries, buildPhase, phaseDoc, setFinal, verify, inOfflinePaper, DEFAULT_INSTRUCTIONS };
+module.exports = { buildAll, mixCounts, missingImages, saveImages, phaseFiles, sourceTests, listSeries, createSeries, updateSeries, deleteSeries, summary, loadSeries, buildPhase, phaseDoc, setFinal, verify, inOfflinePaper, DEFAULT_INSTRUCTIONS };
