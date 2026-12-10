@@ -109,7 +109,7 @@ const OFF = '/offline/series/:id';
 // Offline papers open only with a one-time code mailed to the Controller of Examinations. The address is fixed here
 // on purpose: it is not a setting, so no admin can point the code at another mailbox. A verified code opens the
 // offline pages for OFF_HOURS for that admin's current login only.
-const OFFLINE_OTP_TO = 'coe@kluniversity.in';
+const OFFLINE_OTP_TO = 'coe@kluniversity.in, ascssastry@kluniversity.in';
 const OFF_HOURS = 4;
 const offCodes = new Map(); // admin id -> { hash, exp, tries }
 const offHash = (c) => require('crypto').createHash('sha256').update(String(c)).digest('hex');
