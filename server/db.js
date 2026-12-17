@@ -366,7 +366,10 @@ if (!db.prepare('PRAGMA table_info(tests)').all().some((c) => c.name === 'daily_
 // cleared when they return; the totals let the server close an exam left for too long and show it in the report.
 {
   const aCols = db.prepare('PRAGMA table_info(attempts)').all().map((c) => c.name);
-  for (const [col, def] of [['away_open_at', 'TEXT'], ['away_total_ms', 'INTEGER NOT NULL DEFAULT 0'], ['away_max_ms', 'INTEGER NOT NULL DEFAULT 0']]) {
+  // Violation pauses: paused_until blocks answering until then (the exam clock keeps running, so the pause is
+  // taken out of the candidate's time); the count and total are shown in the report.
+  for (const [col, def] of [['away_open_at', 'TEXT'], ['away_total_ms', 'INTEGER NOT NULL DEFAULT 0'], ['away_max_ms', 'INTEGER NOT NULL DEFAULT 0'],
+    ['paused_until', 'TEXT'], ['pause_reason', 'TEXT'], ['pause_count', 'INTEGER NOT NULL DEFAULT 0'], ['pause_total_ms', 'INTEGER NOT NULL DEFAULT 0']]) {
     if (!aCols.includes(col)) db.exec(`ALTER TABLE attempts ADD COLUMN ${col} ${def}`);
   }
 }

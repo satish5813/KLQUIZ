@@ -457,6 +457,37 @@ function closeAway(a, test) {
   return { a: over ? finalize(a.id, 'away') : { ...a, away_open_at: null, away_total_ms: total }, ms, total, over };
 }
 
+// ---------- violation pause ----------
+// Every detected violation freezes the exam screen for a fixed time: 30 s in a 90-minute exam, 60 s in a 180-minute
+// exam (one third of a second per exam minute, 30-60 s). The exam clock keeps running, so the pause comes out of
+// the candidate's time. While a pause runs a new violation is recorded but does not add another pause.
+const PAUSE_LABELS = {
+  tab_switch: 'tab switch', window_blur: 'window switch', fullscreen_exit: 'full-screen exit', devtools: 'blocked key',
+  copy_attempt: 'copy attempt', multiple_screens: 'second screen', other: 'exam rules',
+  no_face: 'face not visible', multiple_faces: 'multiple persons', face_turned: 'face turned away',
+  phone_seen: 'mobile phone', device_seen: 'another screen or device', book_seen: 'book or notes',
+  speech: 'talking', talking: 'talking', eyes_away: 'eyes off the screen', second_screen: 'second screen',
+  camera_dark: 'camera covered or dark', camera_off: 'camera turned off', mic_off: 'microphone turned off',
+  ai_person: 'another person', ai_no_face: 'face not visible', ai_phone: 'mobile phone', ai_device: 'another screen or device',
+  ai_earphones: 'earphones or headset', ai_material: 'book or notes', ai_away: 'looking away',
+  ai_neighbour: 'nearby person', ai_talking: 'talking',
+};
+const pauseSeconds = (durationMin) => Math.min(60, Math.max(30, Math.round(durationMin / 3)));
+const pauseInfo = (a) => (a.paused_until && Date.parse(a.paused_until) > Date.now()
+  ? { paused_until: a.paused_until, reason: a.pause_reason || 'exam rules', seconds: null } : null);
+function startPause(a, kind, durationMin) {
+  const cur = get('SELECT paused_until, pause_reason FROM attempts WHERE id = ?', a.id);
+  if (cur.paused_until && Date.parse(cur.paused_until) > Date.now()) return { ...pauseInfo(cur), already: true };
+  const sec = pauseSeconds(durationMin);
+  const now = Date.now();
+  const until = Math.min(now + sec * 1000, Date.parse(a.deadline_at));
+  if (until <= now) return null;
+  const reason = PAUSE_LABELS[kind] || 'exam rules';
+  run('UPDATE attempts SET paused_until = ?, pause_reason = ?, pause_count = pause_count + 1, pause_total_ms = pause_total_ms + ? WHERE id = ?',
+    new Date(until).toISOString(), reason, until - now, a.id);
+  return { paused_until: new Date(until).toISOString(), reason, seconds: sec, server_now: new Date(now).toISOString() };
+}
+
 router.get('/paper', (req, res) => {
   let a = autoFinalizeIfExpired(loadAttempt(req.student.id));
   if (!a) fail(409, 'Exam not started');
@@ -499,6 +530,8 @@ router.get('/paper', (req, res) => {
     away_used_sec: Math.round((a.away_total_ms || 0) / 1000),
     marks_correct: test.marks_correct,
     marks_wrong: test.marks_wrong,
+    pause_seconds: pauseSeconds(test.duration_min),
+    pause: pauseInfo(a),
   });
 });
 
@@ -513,6 +546,8 @@ function activeAttempt(studentId) {
 // Autosave a single response. `answer` is the option index as displayed to the candidate.
 router.post('/answer', (req, res) => {
   const a = activeAttempt(req.student.id);
+  // 1 s slack for clock and network differences at the end of a pause.
+  if (a.paused_until && Date.parse(a.paused_until) - 1000 > Date.now()) fail(423, 'Your exam is paused for a violation. Wait for the pause to end.');
   const qid = v.int(req.body.qid, 'Question', { min: 1 });
   const order = JSON.parse(a.question_order);
   if (!order.some((s) => s.qids.includes(qid))) fail(400, 'Question is not part of your paper');
@@ -570,6 +605,14 @@ router.post('/return', (req, res) => {
     away_once_sec: AWAY_ONCE_MS / 1000, away_total_sec: AWAY_TOTAL_MS / 1000, auto_submitted: r.over });
 });
 
+// A detected violation (tab switch after the candidate returns, or a camera finding): pause the exam screen.
+router.post('/pause', (req, res) => {
+  const a = activeAttempt(req.student.id);
+  const kind = Object.hasOwn(PAUSE_LABELS, req.body.kind) ? req.body.kind : 'other';
+  const test = get('SELECT duration_min FROM tests WHERE id = ?', a.test_id);
+  res.json({ pause: startPause(a, kind, test.duration_min), server_now: new Date().toISOString() });
+});
+
 // ---------- AI proctoring (online-from-home exams) ----------
 // Per-attempt pacing, so a tampered browser cannot run up Gemini costs: a routine frame at most every 40 s, a frame
 // for a browser finding at most every 15 s, an event or recording of the same kind at most every 10 s.
@@ -614,7 +657,16 @@ router.post('/proctor/frame', async (req, res) => {
       }).catch((e) => console.error('identity check:', e.message));
     }
   }
-  res.json(await proctor.checkFrame(a, jpeg, reason, a.proctor_mode, a.proctor_lab));
+  const r = await proctor.checkFrame(a, jpeg, reason, a.proctor_mode, a.proctor_lab);
+  // An AI finding strong enough to warn the candidate also pauses the exam (if the attempt is still running).
+  if (r.kinds && r.kinds.length) {
+    const cur = loadAttempt(req.student.id);
+    if (cur && cur.status === 'in_progress' && Date.now() < Date.parse(cur.deadline_at)) {
+      r.pause = startPause(cur, r.kinds[0], get('SELECT duration_min FROM tests WHERE id = ?', cur.test_id).duration_min);
+      r.server_now = new Date().toISOString();
+    }
+  }
+  res.json(r);
 });
 
 router.post('/proctor/event', (req, res) => {

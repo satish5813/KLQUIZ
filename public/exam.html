@@ -134,6 +134,16 @@
     </div>
   </div>
 
+  <!-- Violation pause: the exam screen is frozen; the exam clock keeps running. -->
+  <div class="overlay pause hidden" id="pauseOverlay" role="alertdialog" aria-live="assertive">
+    <div class="box">
+      <h2 id="pauseTitle">⏸ Exam paused</h2>
+      <p id="pauseMsg"></p>
+      <p class="pause-count" id="pauseCount"></p>
+      <p id="pauseNote">The exam timer keeps running: these seconds are deducted from your exam time.</p>
+    </div>
+  </div>
+
   <div class="overlay hidden" id="fsOverlay">
     <div class="box">
       <h2>⚠ You left full-screen mode</h2>

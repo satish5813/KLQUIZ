@@ -229,8 +229,8 @@ async function checkFrame(attempt, jpeg, reason, mode = 'ai', lab = false) {
     found.forEach((k) => addEvent(attempt, 'ai', k, detail, file));
   }
   // Looking away once is common (thinking, reading the question); only stronger findings warn the candidate.
-  const alerts = found.filter((k) => KINDS[k][0] >= 2).map((k) => KINDS[k][1].replace(/^AI: /, ''));
-  return { alerts };
+  const strong = found.filter((k) => KINDS[k][0] >= 2);
+  return { alerts: strong.map((k) => KINDS[k][1].replace(/^AI: /, '')), kinds: strong };
 }
 
 function saveAudio(attempt, buf) {

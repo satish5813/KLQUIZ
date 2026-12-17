@@ -154,6 +154,7 @@
     S.awayTotal = p.away_total_sec || 0;
     S.awayUsed = p.away_used_sec || 0;
     S.marks = [p.marks_correct, p.marks_wrong];
+    S.pauseSec = p.pause_seconds || 60;
     // Resume at the first question not yet visited.
     outer: for (let si = 0; si < S.sections.length; si++) {
       for (let qi = 0; qi < S.sections[si].questions.length; qi++) {
@@ -177,6 +178,8 @@
     tick();
     updateViolInfo();
     armGuards();
+    // Reloading the page does not end a pause.
+    if (p.pause) showPause(p.pause, p.server_now);
   }
 
   // ---------------- rendering ----------------
@@ -235,6 +238,7 @@
   }
 
   function choose(i) {
+    if (paused()) return;
     const q = cur();
     S.answers[q.id] = i;
     save({ qid: q.id, answer: i });
@@ -299,6 +303,12 @@
         if (e.status === 410) { S.done = true; location.href = '/result.html'; return; }
         if (e.status === 401) { alert(e.message); location.href = '/'; return; }
         if (e.status === 400) { queue.shift(); continue; }
+        if (e.status === 423) {
+          // Paused for a violation: keep the answer and send it when the pause ends.
+          $('#saveState').textContent = '⏸ Paused';
+          await new Promise((r) => setTimeout(r, Math.max(1500, (S.pausedUntil || 0) - (Date.now() + S.offset) + 800)));
+          continue;
+        }
         $('#saveState').textContent = '⚠ Offline — retrying…';
         $('#saveState').style.color = 'var(--kl-red)';
         await new Promise((r) => setTimeout(r, 2500));
@@ -377,6 +387,51 @@
     location.replace('/result.html');
   }
 
+  // ---------------- violation pause ----------------
+  // Every detected violation freezes the exam screen for 30 s (90-minute exam) to 60 s (180-minute exam). The exam
+  // clock keeps running, so the paused seconds come out of the candidate's time. The server keeps the pause, so a
+  // reload does not end it, and it refuses answers until the pause is over.
+  let pauseTimer = null;
+  const paused = () => (S.pausedUntil || 0) > Date.now() + S.offset;
+
+  function showPause(p, serverNow) {
+    if (!p || !p.paused_until || S.done) return;
+    if (serverNow) S.offset = Date.parse(serverNow) - Date.now();
+    S.pausedUntil = Date.parse(p.paused_until);
+    const sec = p.seconds || S.pauseSec;
+    $('#pauseMsg').textContent = `Paused for ${sec} seconds due to ${p.reason} violation.`;
+    const o = $('#pauseOverlay');
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    const step = () => {
+      const left = Math.ceil((S.pausedUntil - (Date.now() + S.offset)) / 1000);
+      if (left <= 0 || S.done) {
+        clearInterval(pauseTimer);
+        pauseTimer = null;
+        o.classList.add('hidden');
+        if (!S.done) pump();
+        return;
+      }
+      $('#pauseCount').textContent = `${left}s`;
+    };
+    clearInterval(pauseTimer);
+    o.classList.remove('hidden');
+    step();
+    pauseTimer = setInterval(step, 250);
+  }
+
+  async function requestPause(kind) {
+    if (!S.started || S.done || S.submitting || paused()) return;
+    try {
+      const r = await api('/api/student/pause', { method: 'POST', body: { kind } });
+      if (r.pause) showPause(r.pause, r.server_now);
+    } catch (e) {
+      if (e.status === 410) location.replace('/result.html');
+    }
+  }
+  // Camera findings (proctor.js): a browser finding asks for a pause; an AI finding comes back already paused.
+  window.addEventListener('klproctor-violation', (e) => requestPause(e.detail.kind));
+  window.addEventListener('klproctor-paused', (e) => showPause(e.detail.pause, e.detail.server_now));
+
   // ---------------- anti-malpractice ----------------
   function updateViolInfo() {
     $('#violInfo').textContent = S.maxViolations
@@ -391,6 +446,7 @@
   let graceUntil = 0;
   let incidentAt = 0;
   let awayTimer = null;
+  let lastViolation = null;  // the violation to pause for once the candidate is back on the exam screen
 
   // Countdown on the warning screen: how long the candidate may stay away (once, and in all) before the exam closes.
   function awayText() {
@@ -427,6 +483,7 @@
         o.classList.add('hidden');
         incidentOpen = false;
         graceUntil = Date.now() + 3000;
+        if (lastViolation) { const k = lastViolation; lastViolation = null; requestPause(k); }
       } }),
     );
     clearInterval(awayTimer);
@@ -439,6 +496,7 @@
     if (incidentOpen || Date.now() < graceUntil) return;
     incidentOpen = true;
     incidentAt = Date.now();
+    lastViolation = type;
     showGuard('You left the exam screen', 'Recording…');
     try {
       const r = await api('/api/student/violation', { method: 'POST', body: { type } });
@@ -477,7 +535,7 @@
         e.stopPropagation();
         if (k === 'printscreen' || (e.shiftKey && ['i', 'j', 'c'].includes(k)) || k === 'f12') violation('devtools', 'That key combination is not allowed.');
       }
-      if (!e.ctrlKey && !e.metaKey && !e.altKey && /^[1-4a-d]$/.test(k) && S.started && !document.querySelector('.modal-backdrop')) {
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && /^[1-4a-d]$/.test(k) && S.started && !paused() && !document.querySelector('.modal-backdrop')) {
         choose(/\d/.test(k) ? Number(k) - 1 : k.charCodeAt(0) - 97);
       }
     }, true);

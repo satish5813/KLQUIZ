@@ -172,15 +172,20 @@ async function sendFrame(reason) {
   try {
     const r = await post('/api/student/proctor/frame', { image, reason });
     if (r.alerts && r.alerts.length) warn(`${r.alerts[0]}.`);
+    if (r.pause) window.dispatchEvent(new CustomEvent('klproctor-paused', { detail: { pause: r.pause, server_now: r.server_now } }));
   } catch (e) {
     if (e.status === 410) stop();
   }
 }
 
 // A browser finding: warn the candidate and send the current frame as evidence for the AI to check.
+// Every finding also pauses the exam (exam.js shows the pause screen).
+const pauseFor = (kind) => window.dispatchEvent(new CustomEvent('klproctor-violation', { detail: { kind } }));
+
 function finding(kind, withFrame = true) {
   if (!P.running || !cooled(kind)) return;
   if (MESSAGES[kind]) warn(MESSAGES[kind]);
+  pauseFor(kind);
   if (withFrame) sendFrame(kind);
   else post('/api/student/proctor/event', { kind }).catch(() => {});
 }
@@ -284,6 +289,7 @@ function watchLab() {
 function labTalking() {
   if (!P.running || !cooled('talking')) return;
   warn(MESSAGES.talking);
+  pauseFor('talking');
   sendFrame('talking');
   const track = P.stream.getAudioTracks()[0];
   if (track && !P.recording) recordClip(track);
@@ -325,6 +331,7 @@ function startAudio() {
       if (P.voice.reduce((a, b) => a + b, 0) >= SPEECH_FRAMES && !P.recording && cooled('speech')) {
         P.voice = [];
         warn(MESSAGES.speech);
+        pauseFor('speech');
         recordClip(track);
       }
     }, 100));
@@ -359,6 +366,7 @@ function watchTracks() {
       if (!P.running) return;
       if (P.optional) { cameraLost(t.kind); return; }
       post('/api/student/proctor/event', { kind: t.kind === 'video' ? 'camera_off' : 'mic_off' }).catch(() => {});
+      pauseFor(t.kind === 'video' ? 'camera_off' : 'mic_off');
       blocked(t.kind === 'video' ? 'Your camera was turned off.' : 'Your microphone was turned off.');
     });
   });
