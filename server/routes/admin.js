@@ -241,7 +241,16 @@ router.get('/stats', (req, res) => {
         (SELECT COUNT(*) FROM attempts a WHERE a.test_id = t.id AND a.status = 'submitted') AS submitted
       FROM tests t WHERE t.hidden = 0 ORDER BY t.id DESC LIMIT 8`),
     upcoming: sched.upcoming(7),
+    violation_pause: crm.setting('violation_pause') !== 'off',
   });
+});
+// Violation pause on / off for every exam (violations are recorded either way).
+router.put('/violation-pause', (req, res) => {
+  const on = !!req.body.on;
+  crm.setSetting('violation_pause', on ? '' : 'off');
+  run('INSERT INTO admin_actions (at, admin, action, test_id, student_id, student_name, detail) VALUES (?, ?, ?, NULL, NULL, ?, ?)',
+    new Date().toISOString(), req.admin.username, 'violation_pause', '', on ? 'on' : 'off');
+  res.json({ ok: true, violation_pause: on });
 });
 
 // ---------------- settings ----------------

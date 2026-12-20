@@ -476,6 +476,8 @@ const pauseSeconds = (durationMin) => Math.min(60, Math.max(30, Math.round(durat
 const pauseInfo = (a) => (a.paused_until && Date.parse(a.paused_until) > Date.now()
   ? { paused_until: a.paused_until, reason: a.pause_reason || 'exam rules', seconds: null } : null);
 function startPause(a, kind, durationMin) {
+  // Admin switch (Dashboard): with the pause off, violations are still recorded but the screen is not frozen.
+  if (crm.setting('violation_pause') === 'off') return null;
   const cur = get('SELECT paused_until, pause_reason FROM attempts WHERE id = ?', a.id);
   if (cur.paused_until && Date.parse(cur.paused_until) > Date.now()) return { ...pauseInfo(cur), already: true };
   const sec = pauseSeconds(durationMin);

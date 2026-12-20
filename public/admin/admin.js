@@ -62,6 +62,20 @@
   const field = (label, input, hint) => el('div.field', [el('label', { text: label }), input, hint ? el('div.hint', { text: hint }) : null]);
 
   // ---------------- dashboard ----------------
+  // Violation pause switch: off = violations are still recorded, but the candidate's screen is not frozen.
+  function pauseCard(on) {
+    const btn = el('button.btn.sm' + (on ? '.secondary' : ''), { type: 'button', text: on ? 'Turn pause OFF' : 'Turn pause ON' });
+    btn.addEventListener('click', handle(() => withBusy(btn, async () => {
+      await api('/api/admin/violation-pause', { method: 'PUT', body: { on: !on } });
+      toast(`Violation pause is now ${on ? 'OFF' : 'ON'}`, 'success');
+      route();
+    })));
+    return el('div.card.mt', [el('div.card-title', [
+      el('div', [el('h3', { text: `Violation pause: ${on ? 'ON' : 'OFF'}` }),
+        el('div.muted', { text: on ? 'Every detected violation freezes the candidate\'s exam screen for a short time.'
+          : 'Violations are still recorded and shown in the reports, but the exam screen is not frozen.' })]),
+      btn])]);
+  }
   async function dashboard() {
     const s = await api('/api/admin/stats');
     clear(view).append(
@@ -72,6 +86,7 @@
         stat(s.students, 'Registered students', ''), stat(s.in_progress, 'Writing exam now', 'red'),
         stat(s.submitted, 'Submitted', 'green'),
       ]),
+      pauseCard(s.violation_pause),
       upcomingCard(s.upcoming),
       el('div.card.mt', [
         el('h3', { text: 'How to conduct an exam' }),
